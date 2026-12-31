@@ -95,10 +95,10 @@ export class CombatVisual{
   const born=performance.now(),fx={event,born};this.fx.push(fx);if(this.fx.length>90)this.fx.shift();
   if(event.actor&&['parry','parried','parryFailed'].includes(event.kind))this.parries.set(event.actor,fx);
   if(event.actor&&['swing','shot','burst','line','guard','parry'].includes(event.kind)&&event.slot!==undefined)this.poses.set(event.actor,fx);
-  if(['hit','heal','evade','parried','parryFailed','blocked','immune','revive'].includes(event.kind)){
-   const text=event.kind==='hit'?String(event.amount??0):event.kind==='heal'?'+'+event.amount:event.kind==='immune'?'IMMUNE':event.kind==='blocked'?'BLOCK':event.kind==='parried'?'SUCCESS':event.kind==='parryFailed'?(event.parryFailure==='early'?'TOO EARLY':event.parryFailure==='late'?'TOO LATE':'MISSED'):event.kind==='evade'?'EVADE':'REVIVED';
-   const tint=event.kind==='heal'||event.kind==='revive'?'#9ceca6':event.kind==='parried'?'#61f29b':event.kind==='parryFailed'?'#ff656d':event.kind==='immune'?'#f5d98f':event.kind==='blocked'?'#8bcaff':event.kind==='evade'?'#a8e0f9':event.target===this.self?'#ff8d91':'#fff0d1';
-   const y=event.y-(event.kind==='blocked'||event.kind==='immune'?49:30);
+  if(['hit','heal','evade','parried','parryFailed','blocked','immune','revive','control'].includes(event.kind)){
+   const text=event.kind==='hit'?String(event.amount??0):event.kind==='heal'?'+'+event.amount:event.kind==='control'?(event.controlKind==='stun'?'STUNNED':event.controlKind==='root'?'ROOTED':'KNOCKBACK'):event.kind==='immune'?'IMMUNE':event.kind==='blocked'?'BLOCK':event.kind==='parried'?'SUCCESS':event.kind==='parryFailed'?(event.parryFailure==='early'?'TOO EARLY':event.parryFailure==='late'?'TOO LATE':'MISSED'):event.kind==='evade'?'EVADE':'REVIVED';
+   const tint=event.kind==='heal'||event.kind==='revive'?'#9ceca6':event.kind==='parried'?'#61f29b':event.kind==='parryFailed'?'#ff656d':event.kind==='immune'||event.kind==='control'?'#f5d98f':event.kind==='blocked'?'#8bcaff':event.kind==='evade'?'#a8e0f9':event.target===this.self?'#ff8d91':'#fff0d1';
+   const y=event.y-(event.kind==='blocked'||event.kind==='immune'||event.kind==='control'?49:30);
    const obj=this.scene.add.text(event.x,y,text,{fontSize:'17px',fontStyle:'bold',color:tint,stroke:'#15191d',strokeThickness:3}).setOrigin(.5).setDepth(7);
    this.floaters.push({obj,y,start:born});if(this.floaters.length>50)this.floaters.shift()?.obj.destroy();
   }
@@ -106,7 +106,7 @@ export class CombatVisual{
  predict(f:InputFrame,state:PlayerState){
   const p=this.player;if(!p||p.hp<=0){this.predictedActions=f.actions;return;}
   const pressed=f.actions&~this.predictedActions;this.predictedActions=f.actions;
-  if(state.blocking||p.reloadUntil>this.time||p.channel)return;
+  if(state.stunned||(p.stunUntil??0)>this.time||state.blocking||p.reloadUntil>this.time||p.channel)return;
   const slots=abilities(p.loadout),now=performance.now();
   for(const i of [1,2,3,4,5,0]){
    const a=slots[i];
@@ -190,6 +190,8 @@ export class CombatVisual{
     }
    }
   }
+  if((p.stunUntil??0)>this.time)g.lineStyle(3,0xffeb88,.95).strokeCircle(x,y,28);
+  if((p.rootUntil??0)>this.time)g.lineStyle(3,0x9ab875,.95).strokeCircle(x,y,24);
   if(p.poisonUntil>this.time||stackCount(p.statuses,'poison',this.time)){g.lineStyle(2,0xa0d16d,.9).strokeCircle(x,y,21);}
   for(const [i,k] of STATUS_KINDS.entries())if(stackCount(p.statuses,k,this.time)){g.fillStyle(color[STATUS_ELEMENT[k]],1).fillCircle(x-15+i*6,y+25,2.8);}
   if(dodge||p.dodgeUntil>this.time){g.lineStyle(2,0x8cdcf6,.75).strokeCircle(x,y,25);}
@@ -231,7 +233,8 @@ export class CombatVisual{
     for(let i=0;i<3;i++){const a=now/180+i*Math.PI*2/3;g.fillStyle(0xffeb88,1).fillPoints(polygon(p.x+Math.cos(a)*(e.radius+11),p.y+Math.sin(a)*(e.radius+11),4,4,a),true);}
    }
    if(e.slowUntil>time)g.lineStyle(2,0x8fdcff,.9).strokeCircle(p.x,p.y,e.radius+3);
-   const statuses=statusLabel(e.statuses,time);p.label.setText(enemyLabel(e)+(statuses?'\n'+statuses:''));p.label.setPosition(p.x,p.y-e.radius-26-(statuses?5:0));bar(g,p.x,p.y-e.radius-12,e.kind==='boss'?85:42,e.hp/e.maxHp,0xe87472);
+   if((e.rootUntil??0)>time)g.lineStyle(3,0x9ab875,.95).strokeCircle(p.x,p.y,e.radius+5);
+   const statuses=[statusLabel(e.statuses,time),(e.rootUntil??0)>time?'Rooted':'',e.stunUntil>time?'Stunned':(e.staggerImmuneUntil??0)>time?'Stagger immune':''].filter(Boolean).join(' · ');p.label.setText(enemyLabel(e)+(statuses?'\n'+statuses:''));p.label.setPosition(p.x,p.y-e.radius-26-(statuses?5:0));bar(g,p.x,p.y-e.radius-12,e.kind==='boss'?85:42,e.hp/e.maxHp,0xe87472);
   }
   for(const p of v.projectiles){
    const dt=Math.min(90,now-this.received)/1000,x=p.x+Math.cos(p.angle)*p.speed*dt,y=p.y+Math.sin(p.angle)*p.speed*dt,t=color[p.element];
@@ -276,15 +279,15 @@ export class CombatVisual{
   for(let i=0;i<2;i++){
    const button=hud('skill-'+i),a=slots[i],left=Math.max(0,p.ready[i]-t);
    button.querySelector('.skill-name')!.textContent=a.name;button.querySelector('.skill-state')!.textContent=a.kind==='none'?'—':p.channel?.slot===i?'Channeling':a.kind==='block'?(state.blocking?'Blocking':Math.round(shieldBlock(p.loadout)*100)+'% · Hold'):left>0?(left/1000).toFixed(1)+'s':a.cost?String(a.cost):'Ready';
-   button.classList.toggle('unready',a.kind==='none'||(a.kind!=='block'&&(state.blocking||!!p.channel||left>0||p.resource<a.cost||p.reloadUntil>t))||p.hp<=0);
+   button.classList.toggle('unready',a.kind==='none'||(a.kind!=='block'&&(state.blocking||!!p.channel||left>0||p.resource<a.cost||p.reloadUntil>t))||p.hp<=0||state.stunned);
    button.style.setProperty('--skill-accent','#'+color[a.element].toString(16).padStart(6,'0'));
    button.title=SLOT_KEYS[i]+' · '+a.name+(a.cost?' · '+a.cost+' '+resourceName(p.loadout.kit):'');
   }
   const dodge=state.dodge;
-  hud('dodge-state').textContent=dodge?dodge.charges+'/'+dodge.max+(dodge.charges<dodge.max?' · '+((dodge.rechargeTicks-dodge.recharge)/60).toFixed(1)+'s':''):'—';
+  hud('dodge-state').textContent=state.stunned||state.rooted?'Locked':dodge?dodge.charges+'/'+dodge.max+(dodge.charges<dodge.max?' · '+((dodge.rechargeTicks-dodge.recharge)/60).toFixed(1)+'s':''):'—';
   hud('potion-state').textContent=p.potionAt>t?((p.potionAt-t)/1000).toFixed(1)+'s':'Ready';
   hud('reload-button').hidden=p.loadout.kit!=='ranger';hud('reload-state').textContent=p.reloadUntil>t?((p.reloadUntil-t)/1000).toFixed(1)+'s':'Reload';
-  hud('combat-status').textContent=p.hp<=0?'Downed · respawn '+Math.max(0,(5000-(t-(p.deadAt??t)))/1000).toFixed(1)+'s'+(p.revive>0?' · being revived':''):state.blocking?'Blocking · 50% movement':p.channel?.kind==='laser'?'Laser · move or dodge to cancel':p.channel?.kind==='whirlwind'?'Whirlwind · dodge to cancel':p.reloadUntil>t?'Reloading · abilities locked':p.poisonUntil>t?'Poisoned':v.complete?'Practice complete':p.guardUntil>t?'Guarded':'';
+  hud('combat-status').textContent=p.hp<=0?'Downed · respawn '+Math.max(0,(5000-(t-(p.deadAt??t)))/1000).toFixed(1)+'s'+(p.revive>0?' · being revived':''):state.stunned?'Stunned · actions locked':state.rooted?'Rooted · movement locked':state.blocking?'Blocking · 50% movement':p.channel?.kind==='laser'?'Laser · move or dodge to cancel':p.channel?.kind==='whirlwind'?'Whirlwind · dodge to cancel':p.reloadUntil>t?'Reloading · abilities locked':p.poisonUntil>t?'Poisoned':v.complete?'Practice complete':p.guardUntil>t?'Guarded':'';
   const statuses=statusLabel(p.statuses,t);if(statuses)hud('combat-status').textContent=[hud('combat-status').textContent,statuses].filter(Boolean).join(' · ');
  }
 }

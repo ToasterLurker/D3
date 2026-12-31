@@ -17,7 +17,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.2.8';
+const BUILD_VERSION = '0.2.9';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -121,7 +121,7 @@ class ArenaScene extends Phaser.Scene {
     });
     net.onWorld=(w,previous)=>{
       const own=w.players.find(p=>p.id===w.self.id);
-      if(own&&(!previous||previous.room!==w.room)){this.state={x:own.x,y:own.y,angle:own.angle,dodge:own.dodge,downed:own.downed,blockMask:own.blockMask,blocking:own.blocking,moveFactor:own.moveFactor};this.combat.clear();this.actionPulse=0;this.touchActions=0;this.touchTarget=null;this.prediction.clear();this.visualOffset={x:0,y:0};this.feedback=[];}
+      if(own&&(!previous||previous.room!==w.room)){this.state={x:own.x,y:own.y,angle:own.angle,dodge:own.dodge,downed:own.downed,blockMask:own.blockMask,blocking:own.blocking,moveFactor:own.moveFactor,stunned:own.stunned,rooted:own.rooted};this.combat.clear();this.actionPulse=0;this.touchActions=0;this.touchTarget=null;this.prediction.clear();this.visualOffset={x:0,y:0};this.feedback=[];}
       const ids=new Set(w.players.filter(p=>p.id!==w.self.id).map(p=>p.id));
       for(const [id,r] of this.others)if(!ids.has(id)){r.name.destroy();this.others.delete(id);}
       for(const p of w.players)if(p.id!==w.self.id)this.updateRemote(p);
@@ -138,12 +138,12 @@ class ArenaScene extends Phaser.Scene {
         const dx=this.state.x+this.visualOffset.x-corrected.x;
         const dy=this.state.y+this.visualOffset.y-corrected.y;
         this.visualOffset=Math.hypot(dx,dy)<=40?{x:dx,y:dy}:{x:0,y:0};
-        this.state={x:corrected.x,y:corrected.y,angle:this.state.angle,dodge:corrected.dodge,downed:corrected.downed,blockMask:corrected.blockMask,blocking:corrected.blocking,moveFactor:corrected.moveFactor};
+        this.state={x:corrected.x,y:corrected.y,angle:corrected.stunned?corrected.angle:this.state.angle,dodge:corrected.dodge,downed:corrected.downed,blockMask:corrected.blockMask,blocking:corrected.blocking,moveFactor:corrected.moveFactor,stunned:corrected.stunned,rooted:corrected.rooted};
       }
       else this.updateRemote(p);
     };
-    net.onCombat=(v)=>{if(net.world){this.combat.receive(v,net.world.self.id);const own=v.players.find(p=>p.id===net.world?.self.id);if(own)this.state.downed=own.hp<=0;}};
-    net.onDisconnect=()=>{this.combat.clear();this.state.dodge=undefined;this.state.downed=false;this.state.blockMask=0;this.state.blocking=false;this.state.moveFactor=1;
+    net.onCombat=(v)=>{if(net.world){this.combat.receive(v,net.world.self.id);const own=v.players.find(p=>p.id===net.world?.self.id);if(own){this.state.downed=own.hp<=0;this.state.stunned=(own.stunUntil??0)>v.time;this.state.rooted=(own.rootUntil??0)>v.time;}}};
+    net.onDisconnect=()=>{this.combat.clear();this.state.dodge=undefined;this.state.downed=false;this.state.blockMask=0;this.state.blocking=false;this.state.moveFactor=1;this.state.stunned=false;this.state.rooted=false;
       for(const r of this.others.values())r.name.destroy();this.others.clear();this.prediction.clear();this.visualOffset={x:0,y:0};
       $('world-title').textContent='Offline practice';$('room-label').textContent='OFFLINE';
       $<HTMLButtonElement>('reset').hidden=false;

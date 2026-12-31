@@ -22,7 +22,7 @@ export default {
   async fetch(req:Request,env:Env):Promise<Response>{
     const url=new URL(req.url);
     if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);
-    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:2,version:'0.2.8'});
+    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:2,version:'0.2.9'});
     if(!((url.pathname==='/api/session'&&req.method==='POST')||(url.pathname==='/api/socket'&&req.method==='GET'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')))return json({error:'Not found'},404);
     if(req.headers.get('Origin')!==url.origin)return json({error:'Origin rejected'},403);
     return env.WORLD.get(env.WORLD.idFromName('phase-one-world')).fetch(req);
@@ -56,6 +56,7 @@ export class GameWorld extends DurableObject<Env>{
     const p=addCombatant(entry.battle,c.profile.id,c.loadout??DEFAULT_LOADOUT);
     if(!c.position.dodge)c.position=combatPosition(c.position,p.loadout.stats.dex,blockMask(p.loadout));
     c.position.blockMask=blockMask(p.loadout);c.position.blocking=false;p.blocking=false;c.position.moveFactor=movementFactor(p.statuses,entry.battle.time);
+    c.position.stunned=(p.stunUntil??0)>entry.battle.time;c.position.rooted=(p.rootUntil??0)>entry.battle.time;
     c.position.downed=p.hp<=0;p.interact=false;p.actions=0;p.channel=undefined;p.volley=undefined;p.guardUntil=0;
     this.attach(c);
     return entry;
@@ -187,7 +188,7 @@ export class GameWorld extends DurableObject<Env>{
       c.mode='batch';
       const entry=c.room!==HUB?this.advanceRoom(c.room,now):null;
       const combatant=entry?.battle.players[c.profile.id];
-      const result=applyInputBatch(c.position,m.frames,c.budget??initialBudget(now),now,entry&&combatant?(position,frame,previous)=>combatInput(entry.battle,{id:c.profile.id,position},combatant,frame,previous):undefined);
+      const result=applyInputBatch(c.position,m.frames,c.budget??initialBudget(now),now,entry&&combatant?(position,frame,previous)=>combatInput(entry.battle,{id:c.profile.id,position},combatant,frame,previous,[{id:c.profile.id,position},...this.occupants(c.room).filter(other=>other!==c).map(other=>({id:other.profile.id,position:other.position}))]):undefined);
       c.position=result.state;c.budget=result.budget;
       // Acknowledge every received tick, including ticks denied by the server speed budget.
       c.seq=m.frames[m.frames.length-1].sequence;c.lastAt=now;this.attach(c);
