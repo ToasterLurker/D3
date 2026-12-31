@@ -1,6 +1,6 @@
 # D3
 
-Original geometric, top-down browser ARPG. **Phase 4 — Items, inventory & economy** (v0.4.1).
+Original geometric, top-down browser ARPG. **Phase 4 — Items, inventory & economy** (v0.4.2).
 
 ## Equipment generation preview
 
@@ -8,7 +8,7 @@ The hub Item generation preview rolls two independent specimens of the selected 
 
 ## Equipment rifts and economy
 
-Open **Equipment & inventory** (I) and select **Use equipment** before opening a rift. Existing guests default to Sandbox to preserve prior test kits; the party opener determines rift mode. Gear mode uses server-derived equipped stats, hand abilities and defenses, with common starter sword/buckler/helmet/body armor. Sandbox earns no persistent drops or gold. Equipment rifts credit gold automatically and spawn individual loot from eligible nearby kills and boss completion; walk within 85 units and press E or the pickup button. The bag is 10×6; select an item then an empty grid cell to move it. Stash tabs are 10×8, up to six, starting at 250g for the second tab with doubling prices. Hub actions include equip, unequip, buy, sell, salvage, repair, and gem socket/removal/combination. The merchant refreshes after successful equipment rifts. Death wears equipped normal gear by 10 and Glass by 25; Glass destruction preserves socketed gems, including recovery if the bag is full. Standard repairs cannot fix Glass. Inventory, stash and wallet persist per guest cookie; accounts and multiple characters are future work. Provisional character level is 25 and monster level is five times tier; prices, loot weights and balance are not final. Audio settings persist locally; combat and UI effects are synthesized, music/ambience channels are reserved for future content. No high-tier keys, augments, legendary effects or special Glass repair NPC yet.
+Open **Equipment & inventory** (I) and select **Use equipment** before opening a rift. Existing guests default to Sandbox to preserve prior test kits; the party opener determines rift mode. Gear mode uses server-derived equipped stats, hand abilities and defenses, with common starter sword/buckler/helmet/body armor. Sandbox earns no persistent drops or gold. Equipment rifts credit gold automatically and spawn individual loot from eligible nearby kills and boss completion; walk within 85 units and press E or the pickup button. The bag is 10×6; select an item then an empty grid cell to move it. Stash tabs are 10×8, up to six, starting at 250g for the second tab with doubling prices. Hub actions include equip, unequip, buy, sell, salvage, repair, and gem socket/removal/combination. The merchant refreshes after successful equipment rifts; each stock cycle has at least one melee, physical ranged, magic and defensive option. Death wears equipped normal gear by 10 and Glass by 25; Glass destruction preserves socketed gems, including recovery if the bag is full. Standard repairs cannot fix Glass. Inventory, stash and wallet persist per guest cookie; accounts and multiple characters are future work. Provisional character level is 25 and monster level is five times tier; prices, loot weights and balance are not final. Audio settings persist locally; combat and UI effects are synthesized, music/ambience channels are reserved for future content. No high-tier keys, augments, legendary effects or special Glass repair NPC yet.
 
 ## Run locally
 
@@ -25,6 +25,8 @@ Open the printed URL. Use separate browser profiles/private windows for separate
 ```sh
 npm test
 node tests/multiplayer-smoke.mjs
+# With an isolated bundled worker:
+D3_BUNDLE=.wrangler/economy-worker.mjs node tests/equipment-rift-smoke.mjs
 ```
 
 - [Game design and roadmap](ROADMAP.md)

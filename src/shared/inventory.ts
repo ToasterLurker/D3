@@ -131,6 +131,16 @@ export function shopOffers(owner:string,inv:Inventory,level:number):ShopOffer[]{
   const item=generateItem({id,seed:Math.floor(rng()*2**32),subtype,level,rarity});
   out.push({id,item,price:itemValue(item)*2});
  }
+ // Add a stable fallback for missing combat playstyles without replacing already
+ // advertised/purchased random offers in existing shop cycles.
+ const groups=[['melee',['sword','greatsword']],['ranged',['bow','crossbow']],['magic',['wand','staff']],['defense',['shield','buckler']]] as const;
+ for(const [group,kinds] of groups){
+  const includes=(kind:string)=>(kinds as readonly string[]).includes(kind);
+  if(out.some(o=>includes(o.item.kind)))continue;
+  const id='shop:'+owner+':'+inv.shopCycle+':fallback:'+group,seed=hashSeed(id),rand=seededRandom(seed),eligible=ITEM_SUBTYPES.filter(s=>includes(s.kind));
+  const item=generateItem({id,seed,subtype:eligible[Math.floor(rand()*eligible.length)].id,level,rarity:'common'});
+  out.push({id,item,price:itemValue(item)*2});
+ }
  for(let i=0;i<GEMS.length;i++){
   const id='shop:'+owner+':'+inv.shopCycle+':gem:'+i,item=newGem(id,GEMS[i]);
   out.push({id,item,price:20});

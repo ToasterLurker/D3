@@ -43,3 +43,14 @@ test('loot is deterministic, private, local, excludes summons and never pays twi
  b.loot=result.state;assert.equal(collectLoot(b,'rift-test',actors),null);b.loot=undefined;assert.equal(collectLoot(b,'rift-test',actors),null);
 });
 test('death wear is checkpointed independently of kills',()=>{const b=newBattle();b.loot=newLootState();b.players.a=makeCombatant('a',gearLoadout(newInventory('a'),'warrior'));b.players.a.deaths=2;const result=collectLoot(b,'test',[]);assert.equal(result.wear.a,2);b.loot=result.state;assert.equal(collectLoot(b,'test',[]),null);});
+
+test('merchant always starts a cycle with melee, ranged, magic and defensive gear without replenishing bought offers',()=>{
+ for(let i=0;i<200;i++){
+  const owner='stock-'+i,v=newInventory(owner),offers=shopOffers(owner,v,5);assert.equal(new Set(offers.map(o=>o.id)).size,offers.length);
+  for(const group of [['sword','greatsword'],['bow','crossbow'],['wand','staff'],['shield','buckler']]){
+   const matching=offers.filter(o=>group.includes(o.item.kind));assert.ok(matching.length>0);
+   for(const o of matching)v.bought.push(o.id);
+   assert.equal(shopOffers(owner,v,5).filter(o=>group.includes(o.item.kind)).length,0);
+  }
+ }
+});
