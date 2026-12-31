@@ -1,6 +1,6 @@
 # D3
 
-Original geometric, top-down browser ARPG. Currently **Phase 0 — Movement Lab** (v0.0.1).
+Original geometric, top-down browser ARPG. **Phase 1 — Multiplayer foundation** (v0.1.0).
 
 ## Run locally
 
@@ -8,15 +8,15 @@ Node 22.19+:
 
 ```sh
 npm ci
-npm run dev
+npm run build
+npx wrangler dev --local --ip 127.0.0.1 --port 8787
 ```
 
-Use the local URL printed by Vite. WASD moves, the mouse independently aims, LMB/RMB display input effects, and the Debug and Reset controls assist movement testing. Touch can tap/drag to move in the lab. No actual combat, authentication, or multiplayer is implemented yet.
+Open the printed URL. Use separate browser profiles/private windows for separate guests. WASD moves, mouse aims, LMB/RMB show local input feedback, and touch supports tap/drag movement. The shared hub supports direct invites, four-person parties, ready checks, one private instance per party, late joining, reconnection and returning to the hub. Guest identity uses a browser cookie; no email/password authentication, combat, or loot yet.
 
 ```sh
 npm test
-npm run build
-npm run preview
+node tests/multiplayer-smoke.mjs
 ```
 
 - [Game design and roadmap](ROADMAP.md)

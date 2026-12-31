@@ -1,0 +1,167 @@
+import { DurableObject } from 'cloudflare:workers';
+import { PartyBook, HUB, PALETTE, moveAuthoritative } from '../shared/multiplayer.ts';
+import type { Profile, Presence, PartyData, WorldView } from '../shared/multiplayer.ts';
+import { createPlayer } from '../shared/simulation.ts';
+import type { PlayerState } from '../shared/simulation.ts';
+import { isInputFrame } from '../shared/protocol.ts';
+import type { InputFrame } from '../shared/protocol.ts';
+interface Env { WORLD:DurableObjectNamespace<GameWorld>; ASSETS:Fetcher }
+interface Connection { profile:Profile; room:string; position:PlayerState; seq:number; lastAt:number; previous:InputFrame|null; commandAt:number; ws:WebSocket }
+type Attachment=Omit<Connection,'ws'>;
+const json=(value:unknown,status=200,headers:Record<string,string>={})=>Response.json(value,{status,headers:{'Cache-Control':'no-store',...headers}});
+const token=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
+async function hash(t:string){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t))),b=>b.toString(16).padStart(2,'0')).join('');}
+export default {
+  async fetch(req:Request,env:Env):Promise<Response>{
+    const url=new URL(req.url);
+    if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);
+    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:1});
+    if(!((url.pathname==='/api/session'&&req.method==='POST')||(url.pathname==='/api/socket'&&req.method==='GET'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')))return json({error:'Not found'},404);
+    if(req.headers.get('Origin')!==url.origin)return json({error:'Origin rejected'},403);
+    return env.WORLD.get(env.WORLD.idFromName('phase-one-world')).fetch(req);
+  }
+} satisfies ExportedHandler<Env>;
+export class GameWorld extends DurableObject<Env>{
+  private book=new PartyBook();
+  private connected=new Map<string,Connection>();
+  private profiles=new Map<string,Profile>();
+  private sessionRate=new Map<string,{count:number;until:number}>();
+  constructor(ctx:DurableObjectState,env:Env){
+    super(ctx,env);
+    ctx.blockConcurrencyWhile(async()=>{
+      this.book=new PartyBook(await ctx.storage.get<PartyData>('parties'));
+      for(const ws of ctx.getWebSockets()){
+        const a=ws.deserializeAttachment() as Attachment|null;
+        if(a){const c={...a,ws};this.connected.set(a.profile.id,c);this.profiles.set(a.profile.id,a.profile);}
+      }
+    });
+  }
+  private async authenticate(req:Request){
+    const t=req.headers.get('Cookie')?.match(/(?:^|;\s*)d3_guest=([a-f0-9]{64})(?:;|$)/)?.[1];
+    if(!t)return null;
+    const id=await this.ctx.storage.get<string>('token:'+await hash(t));
+    if(!id)return null;
+    return await this.ctx.storage.get<Profile>('profile:'+id)??null;
+  }
+  async fetch(req:Request):Promise<Response>{
+    const path=new URL(req.url).pathname;
+    let profile=await this.authenticate(req);
+    if(path==='/api/session'){
+      if(profile)return json(profile);
+      const now=Date.now(),ip=req.headers.get('CF-Connecting-IP')??'local';
+      for(const [k,v] of this.sessionRate)if(v.until<now)this.sessionRate.delete(k);
+      const rate=this.sessionRate.get(ip)??{count:0,until:now+60000};
+      if(rate.count>=8)return json({error:'Too many new sessions; try again in a minute.'},429);
+      rate.count++;this.sessionRate.set(ip,rate);
+      const count=await this.ctx.storage.get<number>('guestCount')??0;
+      if(count>=5000)return json({error:'Prototype guest capacity reached.'},503);
+      const t=token(),id=crypto.randomUUID();
+      profile={id,name:'Adventurer '+id.slice(0,4),color:PALETTE[count%PALETTE.length]};
+      const key='token:'+await hash(t);
+      await this.ctx.storage.transaction(async txn=>{
+        const total=await txn.get<number>('guestCount')??0;
+        if(total>=5000)throw Error('Guest capacity');
+        await txn.put({[key]:id,['profile:'+id]:profile,guestCount:total+1});
+      });
+      return json(profile,200,{'Set-Cookie':'d3_guest='+t+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=31536000'});
+    }
+    if(!profile)return json({error:'Session required'},401);
+    if(!this.connected.has(profile.id)&&this.connected.size>=32)return json({error:'World is full'},503);
+    const previous=this.connected.get(profile.id);
+    const saved=previous?{room:previous.room,position:previous.position}:await this.ctx.storage.get<{room:string;position:PlayerState}>('location:'+profile.id);
+    const active=this.book.party(profile.id)?.active;
+    const room=saved?.room===active&&active?active:HUB;
+    const position=saved?.room===room?saved.position:createPlayer();
+    const pair=new WebSocketPair(),[client,server]=Object.values(pair);
+    this.ctx.acceptWebSocket(server);
+    const c:Connection={profile,room,position,seq:-1,lastAt:Date.now(),previous:null,commandAt:0,ws:server};
+    this.connected.set(profile.id,c);this.profiles.set(profile.id,profile);this.attach(c);
+    if(previous)previous.ws.close(4001,'Session opened in another tab');
+    await this.broadcast();
+    return new Response(null,{status:101,webSocket:client});
+  }
+  private attach(c:Connection){const {ws,...data}=c;ws.serializeAttachment(data);}
+  private send(c:Connection,message:unknown){try{c.ws.send(JSON.stringify(message));}catch{/* closed socket will be cleaned up by lifecycle handler */}}
+  private presence(c:Connection):Presence{return {...c.profile,...c.position};}
+  private online(){return new Set(this.connected.keys());}
+  private async profile(id:string){return this.profiles.get(id)??await this.ctx.storage.get<Profile>('profile:'+id)??{id,name:'Adventurer',color:PALETTE[0]};}
+  private async broadcast(){
+    const all=[...this.connected.values()];
+    for(const c of all){
+      const p=this.book.party(c.profile.id);
+      const party=p?{...p,people:await Promise.all(p.members.map(async id=>({...await this.profile(id),online:this.connected.has(id),room:this.connected.get(id)?.room??'offline'})))}:null;
+      const invites=await Promise.all(this.book.data.invites.filter(i=>i.to===c.profile.id&&i.expires>Date.now()).map(async i=>({party:i.party,from:await this.profile(i.from)})));
+      const message:WorldView={type:'world',self:c.profile,room:c.room,players:all.filter(a=>a.room===c.room).map(a=>this.presence(a)),hub:c.room===HUB?all.filter(a=>a.room===HUB).map(a=>a.profile):[],party,invites};
+      this.send(c,message);
+    }
+  }
+  private async transfer(id:string,room:string){
+    const c=this.connected.get(id);
+    const position=createPlayer();
+    if(c){c.room=room;c.position=position;c.previous=null;c.lastAt=Date.now();this.attach(c);}
+    await this.ctx.storage.put('location:'+id,{room,position});
+  }
+  private async finishReady(){
+    for(const p of this.book.data.parties){
+      const room='rift:'+crypto.randomUUID();
+      const ids=this.book.finishReady(p,room);
+      for(const id of ids)if(this.connected.has(id))await this.transfer(id,room);
+    }
+  }
+  async webSocketMessage(ws:WebSocket,raw:string|ArrayBuffer){
+    const a=ws.deserializeAttachment() as Attachment|null;
+    if(!a)return;
+    const c=this.connected.get(a.profile.id);
+    if(!c||c.ws!==ws)return;
+    if(typeof raw!=='string'||raw.length>2048){ws.close(1009,'Invalid message');return;}
+    let m:Record<string,unknown>;
+    try{m=JSON.parse(raw);if(!m||typeof m!=='object'||Array.isArray(m))return;}catch{return;}
+    if(m.type==='input'){
+      if(!isInputFrame(m.frame)||m.frame.sequence<=c.seq)return;
+      const now=Date.now();
+      if(now-c.lastAt<35)return;
+      c.position=moveAuthoritative(c.position,{...m.frame,moveX:c.previous?.moveX??0,moveY:c.previous?.moveY??0},now-c.lastAt);
+      c.seq=m.frame.sequence;c.lastAt=now;c.previous=m.frame;this.attach(c);
+      for(const other of this.connected.values())if(other.room===c.room)this.send(other,{type:'position',player:this.presence(c),sequence:c.seq});
+      return;
+    }
+    const now=Date.now();if(now-c.commandAt<120)return;c.commandAt=now;this.attach(c);
+    const id=c.profile.id;
+    try{
+      switch(m.type){
+        case 'profile':{
+          if(typeof m.name!=='string'||! /^[\p{L}\p{N} _-]{2,24}$/u.test(m.name.trim())||typeof m.color!=='string'||!PALETTE.includes(m.color))throw Error('Use 2–24 letters, numbers, spaces, underscores or hyphens.');
+          c.profile={...c.profile,name:m.name.trim(),color:m.color};this.profiles.set(id,c.profile);this.attach(c);
+          await this.ctx.storage.put('profile:'+id,c.profile);break;
+        }
+        case 'invite':{
+          if(typeof m.id!=='string'||c.room!==HUB||this.connected.get(m.id)?.room!==HUB)throw Error('Player is not available in the hub.');
+          this.book.invite(id,m.id,now,crypto.randomUUID());break;
+        }
+        case 'accept':if(typeof m.party!=='string'||c.room!==HUB)throw Error('Invalid invite.');else this.book.accept(id,m.party,now);break;
+        case 'decline':if(typeof m.party==='string')this.book.decline(id,m.party);else throw Error('Invalid invite.');break;
+        case 'leave':this.book.leave(id);await this.transfer(id,HUB);break;
+        case 'open':if(c.room!==HUB)throw Error('Open instances from the hub.');else this.book.open(id,this.online());break;
+        case 'ready':if(typeof m.yes!=='boolean')throw Error('Invalid response.');else this.book.respond(id,m.yes);break;
+        case 'cancel':this.book.cancel(id);break;
+        case 'enter':if(c.room!==HUB)throw Error('Already in an instance.');else await this.transfer(id,this.book.canEnter(id));break;
+        case 'return':if(c.room!==HUB)await this.transfer(id,HUB);break;
+        case 'close':for(const member of this.book.close(id,this.online()))await this.transfer(member,HUB);break;
+        case 'cancelClose':this.book.cancelClose(id);break;
+        default:throw Error('Unknown command.');
+      }
+      await this.finishReady();
+      await this.ctx.storage.put('parties',this.book.data);
+      await this.broadcast();
+    }catch(e){this.send(c,{type:'notice',text:e instanceof Error?e.message:'Request failed.'});}
+  }
+  async webSocketClose(ws:WebSocket){
+    const a=ws.deserializeAttachment() as Attachment|null;
+    if(!a||this.connected.get(a.profile.id)?.ws!==ws)return;
+    const c=this.connected.get(a.profile.id)!;this.connected.delete(a.profile.id);
+    await this.ctx.storage.put('location:'+a.profile.id,{room:c.room,position:c.position});
+    this.book.disconnect(a.profile.id);await this.finishReady();
+    await this.ctx.storage.put('parties',this.book.data);await this.broadcast();
+  }
+  async webSocketError(ws:WebSocket){await this.webSocketClose(ws);}
+}

@@ -1,5 +1,6 @@
 # The existing personal Cloudflare Worker. No Dispatch bindings or secrets.
 name = "d3"
+main = "src/server/worker.ts"
 compatibility_date = "2026-12-31"
 workers_dev = true
 
@@ -8,3 +9,13 @@ command = "npm run build"
 
 [assets]
 directory = "./dist"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+[[durable_objects.bindings]]
+name = "WORLD"
+class_name = "GameWorld"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GameWorld"]

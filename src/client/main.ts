@@ -1,5 +1,8 @@
 import Phaser from 'phaser';
 import './style.css';
+import { Network } from './network.ts';
+import type { Presence } from '../shared/multiplayer.ts';
+const net=new Network();
 import { ARENA } from '../shared/arena.ts';
 import { Action, FIXED_DT, PROTOCOL_VERSION } from '../shared/protocol.ts';
 import type { InputFrame } from '../shared/protocol.ts';
@@ -11,7 +14,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.0.1';
+const BUILD_VERSION = '0.1.0';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -32,6 +35,9 @@ class ArenaScene extends Phaser.Scene {
   private lastFeedbackAt = 0;
   private debug = false;
   private uiTime = 0;
+  private others = new Map<string,{target:Presence;current:PlayerState;name:Phaser.GameObjects.Text}>();
+  private remoteArt!:Phaser.GameObjects.Graphics;
+  private correction:PlayerState|null=null;
 
   constructor() { super('arena'); }
   create() {
@@ -39,11 +45,12 @@ class ArenaScene extends Phaser.Scene {
     this.cameras.main.setBounds(0, 0, ARENA.width, ARENA.height);
     this.drawArena();
     this.avatar = this.add.graphics().setDepth(3);
+    this.remoteArt = this.add.graphics().setDepth(2);
     this.effects = this.add.graphics().setDepth(4);
     this.debugArt = this.add.graphics().setDepth(5);
     const keyboard = this.input.keyboard!;
     this.keys = keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT') as Record<string, Phaser.Input.Keyboard.Key>;
-    keyboard.addCapture(['W','A','S','D','UP','DOWN','LEFT','RIGHT']);
+    // Do not capture text entry in the character form.
     const canvas = this.game.canvas;
     canvas.setAttribute('aria-label', 'Top-down geometric test arena');
     canvas.addEventListener('contextmenu', (event) => event.preventDefault());
@@ -78,6 +85,7 @@ class ArenaScene extends Phaser.Scene {
     this.scale.on(Phaser.Scale.Events.RESIZE, this.resizeView, this);
     this.resizeView();
     $('reset').addEventListener('click', () => {
+      if(net.world)return;
       this.state = createPlayer();
       this.aim = {x:this.state.x+200,y:this.state.y};
       this.touchTarget = null;
@@ -92,6 +100,26 @@ class ArenaScene extends Phaser.Scene {
       $('debug-toggle').setAttribute('aria-pressed', String(this.debug));
       $('game').focus({preventScroll:true});
     });
+    net.onWorld=(w,previous)=>{
+      const own=w.players.find(p=>p.id===w.self.id);
+      if(own&&(!previous||previous.room!==w.room)){this.state={x:own.x,y:own.y,angle:own.angle};this.touchTarget=null;this.correction=null;this.feedback=[];}
+      const ids=new Set(w.players.filter(p=>p.id!==w.self.id).map(p=>p.id));
+      for(const [id,r] of this.others)if(!ids.has(id)){r.name.destroy();this.others.delete(id);}
+      for(const p of w.players)if(p.id!==w.self.id)this.updateRemote(p);
+      $('world-title').textContent=w.room==='hub'?'Shared hub':'Private instance';
+      $('room-label').textContent=w.room==='hub'?'SHARED HUB':'PRIVATE INSTANCE';
+      $<HTMLButtonElement>('reset').hidden=true;
+    };
+    net.onPosition=(p)=>{
+      if(p.id===net.world?.self.id){this.correction=p;}
+      else this.updateRemote(p);
+    };
+    net.onDisconnect=()=>{
+      for(const r of this.others.values())r.name.destroy();this.others.clear();this.correction=null;
+      $('world-title').textContent='Offline practice';$('room-label').textContent='OFFLINE';
+      $<HTMLButtonElement>('reset').hidden=false;
+    };
+    void net.connect();
     this.renderPlayer();
     $('loading').hidden = true;
   }
@@ -142,9 +170,12 @@ class ArenaScene extends Phaser.Scene {
       g.lineStyle(1,0x72847e,0.5).lineBetween(b.x-21,b.y,b.x+21,b.y);
       g.lineBetween(b.x,b.y-21,b.x,b.y+21);
     }
+    g.generateTexture('arena-floor',ARENA.width,ARENA.height);g.destroy();
+    this.add.image(0,0,'arena-floor').setOrigin(0).setDepth(0);
   }
   private frame(): InputFrame {
-    const down = (...names: string[]) => names.some(k=>this.keys[k]?.isDown);
+    const editing=['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName??'');
+    const down = (...names: string[]) => !editing&&names.some(k=>this.keys[k]?.isDown);
     let mx=Number(down('D','RIGHT'))-Number(down('A','LEFT'));
     let my=Number(down('S','DOWN'))-Number(down('W','UP'));
     if(mx || my) this.touchTarget=null;
@@ -167,8 +198,17 @@ class ArenaScene extends Phaser.Scene {
       this.state=stepPlayer(this.state,frame,FIXED_DT);
       this.acc-=FIXED_DT;
     }
+    if(frame)net.input(frame);
+    if(this.correction){
+      const dist=Math.hypot(this.correction.x-this.state.x,this.correction.y-this.state.y);
+      const moving=frame&&Math.hypot(frame.moveX,frame.moveY)>0.01;
+      if(dist>70){this.state.x=this.correction.x;this.state.y=this.correction.y;}
+      else if(!moving||dist>23){const alpha=moving?0.22:0.55;this.state.x+=(this.correction.x-this.state.x)*alpha;this.state.y+=(this.correction.y-this.state.y)*alpha;}
+      if(dist<1||moving)this.correction=null;
+    }
     this.cameras.main.centerOn(this.state.x,this.state.y);
     this.renderPlayer();
+    this.renderRemote(delta);
     this.renderEffects(time);
     this.debugArt.clear();
     if(this.debug){
@@ -185,12 +225,30 @@ class ArenaScene extends Phaser.Scene {
       $('input-status').textContent=time-this.lastFeedbackAt<500?this.lastInput:'READY';
     }
   }
+  private updateRemote(p:Presence){
+    const existing=this.others.get(p.id);
+    if(existing){existing.target=p;existing.name.setText(p.name);return;}
+    const name=this.add.text(p.x,p.y-33,p.name,{fontSize:'11px',color:'#ecf2f0',backgroundColor:'#172024bb',padding:{x:3,y:2}}).setOrigin(0.5).setDepth(6);
+    this.others.set(p.id,{target:p,current:{x:p.x,y:p.y,angle:p.angle},name});
+  }
+  private renderRemote(delta:number){
+    const g=this.remoteArt.clear(),alpha=Math.min(1,delta/85);
+    for(const r of this.others.values()){
+      const p=r.current,t=r.target;
+      p.x+=(t.x-p.x)*alpha;p.y+=(t.y-p.y)*alpha;p.angle=t.angle;
+      g.fillStyle(0x0a1014,0.36).fillCircle(p.x+3,p.y+5,ARENA.radius+6);
+      g.fillStyle(parseInt(t.color.slice(1),16),1).fillCircle(p.x,p.y,ARENA.radius);
+      g.lineStyle(2,0xc7e2db,0.9).strokeCircle(p.x,p.y,ARENA.radius);
+      g.lineStyle(5,0xe0e6dc,1).lineBetween(p.x+Math.cos(p.angle)*15,p.y+Math.sin(p.angle)*15,p.x+Math.cos(p.angle)*35,p.y+Math.sin(p.angle)*35);
+      r.name.setPosition(p.x,p.y-33);
+    }
+  }
   private renderPlayer(){
     const {x,y,angle}=this.state;
     const g=this.avatar.clear();
     g.fillStyle(0x0a1014,0.36).fillCircle(x+3,y+5,ARENA.radius+6);
     g.lineStyle(2,0x70d1ad,0.27).strokeCircle(x,y,ARENA.radius+6);
-    g.fillStyle(0x63bda6,1).fillCircle(x,y,ARENA.radius);
+    g.fillStyle(net.world?parseInt(net.world.self.color.slice(1),16):0x63bda6,1).fillCircle(x,y,ARENA.radius);
     g.lineStyle(2,0xc7f5e6,1).strokeCircle(x,y,ARENA.radius);
     const f={x:Math.cos(angle),y:Math.sin(angle)},s={x:-f.y,y:f.x};
     // Directional weapon indicator and small facing chevron.

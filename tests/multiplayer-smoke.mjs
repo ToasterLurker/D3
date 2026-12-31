@@ -1,0 +1,56 @@
+// Run against a local Wrangler dev server: node tests/multiplayer-smoke.mjs
+import assert from 'node:assert/strict';
+import WebSocket from 'ws'; // Wrangler's bundled dev-only client.
+const base=process.env.D3_URL??'http://127.0.0.1:8787';
+let emulator=null;
+if(process.env.D3_BUNDLE){
+ const {Miniflare,convertV4MiniflareOptions}=await import('miniflare');
+ emulator=new Miniflare(convertV4MiniflareOptions({modules:true,scriptPath:process.env.D3_BUNDLE,compatibilityDate:'2026-12-31',durableObjects:{WORLD:{className:'GameWorld',useSQLite:true}},durableObjectsPersist:false}));
+ await emulator.ready;
+}
+const request=(url,opts)=>emulator?emulator.dispatchFetch(url,opts):fetch(url,opts);
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function session(cookie){
+ const r=await request(base+'/api/session',{method:'POST',headers:{Origin:base,...(cookie?{Cookie:cookie}:{})}});
+ assert.equal(r.status,200);return {profile:await r.json(),cookie:cookie??r.headers.get('set-cookie').split(';')[0]};
+}
+async function player(s){
+ let ws;
+ if(emulator){
+   const r=await request(base+'/api/socket',{headers:{Upgrade:'websocket',Origin:base,Cookie:s.cookie}});
+   assert.equal(r.status,101);ws=r.webSocket;
+ }else ws=new WebSocket(base.replace(/^http/,'ws')+'/api/socket',{headers:{Origin:base,Cookie:s.cookie}});
+ let world=null,positions=[],notice='';
+ const onMessage=raw=>{const m=JSON.parse(raw.toString());if(m.type==='world')world=m;else if(m.type==='position')positions.push(m);else notice=m.text;};
+ if(emulator){ws.addEventListener('message',e=>onMessage(e.data));ws.accept();}
+ else{ws.on('message',onMessage);await new Promise((resolve,reject)=>{ws.once('open',resolve);ws.once('error',reject);});}
+ return {ws,id:s.profile.id,get world(){return world;},get positions(){return positions;},get notice(){return notice;},send(type,data={}){ws.send(JSON.stringify({type,...data}));}};
+}
+async function until(fn,label){for(let i=0;i<100;i++){const v=fn();if(v)return v;await sleep(50);}throw Error('Timed out: '+label);}
+const clients=[];
+try{
+ const a=await session(),b=await session(),c=await session();
+ assert.equal((await session(a.cookie)).profile.id,a.profile.id);
+ const bad=await request(base+'/api/session',{method:'POST',headers:{Origin:'https://wrong.example'}});assert.equal(bad.status,403);
+ const A=await player(a),B=await player(b),C=await player(c);clients.push(A,B,C);
+ await until(()=>A.world?.players.length===3,'shared hub');
+ A.send('invite',{id:B.id});await until(()=>B.world?.invites.length,'invite');
+ B.send('accept',{party:B.world.invites[0].party});await until(()=>A.world.party?.members.length===2,'accept');
+ await sleep(150);B.send('open');await until(()=>A.world?.party?.ready?.[A.id]==='pending','non-leader opens');
+ A.send('ready',{yes:false});await until(()=>B.world?.room.startsWith('rift:'),'ready check');
+ assert.equal(A.world.room,'hub');const room=B.world.room;
+ assert.equal(B.world.players.length,1);
+ await sleep(150);A.send('enter');await until(()=>A.world?.room===room&&B.world?.players.length===2,'late join');
+ assert.equal(C.world.room,'hub');assert.equal(C.world.players.length,1);
+ const frame={version:1,sequence:1,moveX:1,moveY:0,aimX:900,aimY:460,actions:0};
+ A.send('input',{frame});await sleep(100);A.send('input',{frame:{...frame,sequence:2}});
+ await until(()=>B.positions.some(x=>x.player.id===A.id&&x.player.x>700),'authoritative movement');
+ assert.equal(C.positions.length,0);
+ A.ws.close();await until(()=>B.world?.party?.people.some(x=>x.id===A.id&&!x.online),'disconnect');
+ const A2=await player(a);clients.push(A2);await until(()=>A2.world?.room===room,'rejoin instance');
+ await sleep(150);A2.send('return');await until(()=>A2.world?.room==='hub','return');
+ await sleep(150);A2.send('enter');await until(()=>A2.world?.room===room,'reenter');
+ await sleep(150);A2.send('close');await until(()=>B.world?.party?.closeVotes?.includes(A.id),'close vote');
+ B.send('close');await until(()=>A2.world?.room==='hub'&&B.world?.room==='hub'&&!B.world.party.active,'close consensus');
+ console.log('PASS: guest persistence, origin check, shared hub, direct invites, non-leader ready check, isolation, movement, reconnect, late entry, and close vote.');
+}finally{for(const p of clients){try{p.ws.close();}catch{}}if(emulator)await emulator.dispose();}

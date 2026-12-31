@@ -1,31 +1,29 @@
-# Phase 0 deployment
+# Phase 1 deployment
 
-The project is a Phaser 3 + TypeScript client. No backend, credentials, or paid resources are needed for this phase. No Dispatch infrastructure is used.
+Phaser 3 + TypeScript frontend, Cloudflare Worker API and a SQLite-backed Durable Object using hibernating WebSockets. No Dispatch infrastructure is used. The original personal Cloudflare Worker and Git integration remain in place.
 
 ## Local development
 
-Use Node 22.19+.
+Node 22.19+.
 
 ```sh
 npm ci
-npm run dev
 npm run build
-npm run preview
+npx wrangler dev --local --ip 127.0.0.1 --port 8787
+node tests/multiplayer-smoke.mjs
 ```
 
-`npm run build` performs the TypeScript check, fixed-step simulation/protocol tests and Vite production build; output is `dist/`. The tests explicitly enable TypeScript stripping for Node 22.16. An optional browser smoke test can be run against a started preview using Python Playwright (see tests/browser-smoke.py).
+Run the final command in another terminal. Build checks client/server TypeScript and simulation/party tests, then writes Vite assets to dist/. Static-only Vite preview does not serve the multiplayer API.
 
 ## Cloudflare Workers (personal account only)
 
-- Worker: `d3`
+- Worker: d3
 - Repository: ToasterLurker/D3
 - Production branch: main
-- Dashboard build command: None (Wrangler runs the configured `npm run build`)
-- Deploy command: `npx wrangler deploy` or `npm run deploy`
-- Root directory: repository root
-- Worker assets directory: `./dist`, configured in wrangler.toml
+- Dashboard build command: None (Wrangler runs the configured npm run build)
+- Deploy command: npx wrangler deploy
 - Node: 22.19.0 or newer
+- Binding: WORLD (GameWorld SQLite Durable Object, initial v1 migration)
+- Assets: ASSETS, ./dist; API paths are routed to the Worker.
 
-Git integration builds the production branch and can create preview builds for development branches. The assets-only Worker serves the compiled Vite output, not the source tree. Wrangler's configuration enables its workers.dev route. Deployment history provides rollback to a previous successful deployment. Never add Cloudflare tokens, database secrets, or Dispatch credentials to source or browser code.
-
-Phase 0 uses a deterministic local 60 Hz simulation. The versioned input contract and shared movement code are separated from Phaser so the future authority server can run them without the renderer. No persistent account or real multiplayer connection is claimed until Phase 1.
+Guest sessions use hashed random credentials and Secure HttpOnly SameSite cookies; guest names and colors are stored in the Durable Object. Identity is browser-local, not recoverable or cross-device. Same-origin API and socket requests are required. The prototype world supports 32 simultaneous connections, 5,000 total guest sessions, parties of up to four and logically isolated instances within one Durable Object. Future phases should shard instances and implement production identity, abuse controls, and storage lifecycle. Movement messages are event-driven, capped to ~15/s per moving client; idle WebSockets can hibernate. No paid services are provisioned by this code. Watch account usage; limits depend on actual Cloudflare plan and traffic. Never add secrets or Dispatch credentials to source.
