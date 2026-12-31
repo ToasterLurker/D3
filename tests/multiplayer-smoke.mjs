@@ -64,7 +64,7 @@ try{
  assert.ok(!B.positions.some(x=>x.player.id===A.id&&x.sequence===5));
  assert.equal(C.positions.length,0);
  // Cast on a known enemy. Both players see the same server-authoritative hit.
- const target=A.combat.enemies.find(e=>e.id==='grunt-1');
+ const target=A.combat.enemies.find(e=>e.id==='swarmer-1');
  const hp=target.hp;
  await sleep(150);A.send('inputBatch',{room,frames:[{...frame,sequence:6,moveX:0,aimX:target.x,aimY:target.y,actions:2}]});
  await until(()=>A.combat?.events.some(e=>e.kind==='hit'&&e.actor===A.id),'combat hit');
@@ -75,7 +75,7 @@ try{
  A.ws.close();await until(()=>B.world?.party?.people.some(x=>x.id===A.id&&!x.online),'disconnect');
  const A2=await player(a);clients.push(A2);await until(()=>A2.world?.room===room,'rejoin instance');
  await until(()=>A2.combat?.players.length===2,'combat reconnect');
- assert.ok(A2.combat.enemies.find(e=>e.id==='grunt-1')?.hp<hp);
+ assert.ok(A2.combat.enemies.find(e=>e.id==='swarmer-1')?.hp<hp);
  await sleep(150);A2.send('return');await until(()=>A2.world?.room==='hub','return');
  await sleep(150);A2.send('enter');await until(()=>A2.world?.room===room,'reenter');
  await sleep(150);A2.send('close');await until(()=>B.world?.party?.closeVotes?.includes(A.id),'close vote');

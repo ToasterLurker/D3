@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Action, FIXED_DT } from '../src/shared/protocol.ts';
 import { createPlayer, combatPosition, stepPlayer, canOccupy } from '../src/shared/simulation.ts';
-import { newBattle, addCombatant, combatInput, advanceBattle, areaContains, telegraphStage, nextWaypoint, segmentClear } from '../src/shared/combat.ts';
+import { newBattle, enemy, enemyStats, enemyBehavior, tierMultiplier, addCombatant, combatInput, advanceBattle, areaContains, telegraphStage, nextWaypoint, segmentClear } from '../src/shared/combat.ts';
 import { DEFAULT_LOADOUT, validLoadout, normalizeLoadout, blockMask, shieldBlock, statDamage, cooldownFactor, dodgeCharges, dodgeRecharge, PARRY_WINDOW, abilities, abilityCooldown } from '../src/shared/combat-data.ts';
 const frame=(actions=0,aimX=900,aimY=460,mx=0,my=0,sequence=1)=>({version:1,sequence,moveX:mx,moveY:my,aimX,aimY,actions});
 const kit=(weapon='sword',kit='warrior',stats={str:10,dex:0,int:10})=>({mainHand:weapon,offHand:weapon==='sword'?'buckler':null,kit,stats});
@@ -93,10 +93,10 @@ test('ally revive requires continuous nearby interaction',()=>{
 });
 
 test('shielded elite resists damage unless staggered, vampiric caster heals on hit',()=>{
- const {b,p,a}=setup();const brute=b.enemies.find(e=>e.kind==='brute');place(brute,760,460);const hp=brute.hp;
+ const {b,p,a}=setup();const brute=enemy('legacy-brute','brute',760,460,1),caster=enemy('legacy-caster','caster',800,460,1);b.enemies=[brute,caster];place(brute,760,460);const hp=brute.hp;
  act(b,a,p,Action.Primary);assert.equal(hp-brute.hp,17);
  brute.stunUntil=2000;tick(b,[a],500);const after=brute.hp;act(b,a,p,Action.Primary);assert.equal(after-brute.hp,23);
- const caster=b.enemies.find(e=>e.kind==='caster');place(caster,800,460);caster.hp=10;
+ place(caster,800,460);caster.hp=10;
  caster.attack={shape:'circle',x:700,y:460,angle:0,range:90,width:0,start:0,growEnd:0,hitAt:b.time+25,damage:20,healing:false,parryable:false};
  tick(b,[a],25);assert.ok(caster.hp>10);
 });
@@ -224,4 +224,36 @@ test('dual bucklers have shared cooldown and dual shields do not stack',()=>{
  act(b,a,p,Action.Primary);assert.equal(p.ready[0],p.ready[1]);tick(b,[a],250);
  act(b,a,p,Action.Secondary);assert.equal(p.parryUntil,0);
  assert.equal(shieldBlock({...kit(),mainHand:'shield',offHand:'shield'}),.4);
+});
+
+test('swarmer and archer ordered combinations retain base stats and use inner attack behavior',()=>{
+ const swarmer=enemy('s','swarmer',700,400,1),archer=enemy('a','archer',700,400,1);
+ const ranged=enemy('r','swarmer',700,400,1,0,{inner:'archer'}),melee=enemy('m','archer',700,400,1,0,{inner:'swarmer'});
+ assert.equal(ranged.maxHp,swarmer.maxHp);assert.equal(enemyStats(ranged).speed,enemyStats(swarmer).speed);assert.equal(enemyStats(ranged).range,enemyStats(archer).range);
+ assert.equal(melee.maxHp,archer.maxHp);assert.equal(enemyBehavior(melee),'swarmer');
+ assert.throws(()=>enemy('advanced','swarmer',700,400,1,0,{inner:'swarmer'}));
+ assert.deepEqual([1,2,3,4].map(tierMultiplier),[1,1.5,2,2.5]);
+ const t=enemy('tier','swarmer',700,400,2.5,0,{tier:3,element:'fire',elite:true});
+ assert.equal(t.maxHp,swarmer.maxHp*5);assert.equal(enemyStats(t).damage,enemyStats(swarmer).damage*2);assert.equal(t.element,'fire');
+ const pack=newBattle();assert.ok(pack.enemies.every(e=>e.kind==='swarmer'||e.kind==='archer'));assert.ok(pack.enemies.some(e=>e.elite));
+});
+test('archer projectile is delayed, dodgable/blockable and carries elemental damage without status',()=>{
+ const {b,p,a}=setup({...kit(),offHand:'shield'});
+ const archer=enemy('archer','archer',900,460,1,0,{tier:2,element:'poison'});
+ b.enemies=[archer];archer.nextAt=0;
+ tick(b,[a],25);assert.equal(archer.attack.projectile,true);assert.equal(archer.attack.parryable,false);
+ const hp=p.hp;tick(b,[a],500);assert.equal(p.hp,hp);assert.ok(b.projectiles.some(q=>q.hostile));
+ archer.nextAt=999999;
+ act(b,a,p,Action.Secondary);tick(b,[a],450);
+ assert.equal(p.hp,hp-Math.round(enemyStats(archer).damage*.6));assert.equal(p.poisonUntil,0);assert.ok(b.events.some(e=>e.kind==='hit'&&e.element==='poison'&&e.target==='player'));
+});
+test('archer projectile misses if target steps away after release',()=>{
+ const {b,p,a}=setup();const archer=enemy('archer','archer',900,460,1);b.enemies=[archer];archer.nextAt=0;
+ tick(b,[a],525);assert.ok(b.projectiles.some(q=>q.hostile));archer.nextAt=999999;
+ a.position.y+=90;const hp=p.hp;tick(b,[a],900);assert.equal(p.hp,hp);
+});
+test('magical swarmer stays melee and parryable without applying an automatic status',()=>{
+ const {b,p,a}=setup();const e=enemy('magic','swarmer',740,460,1,0,{element:'frost'});b.enemies=[e];e.nextAt=0;
+ tick(b,[a],25);assert.equal(e.attack.parryable,true);assert.equal(e.attack.shape,'cone');assert.equal(e.attack.element,'frost');
+ tick(b,[a],550);act(b,a,p,Action.Secondary);const hp=p.hp;tick(b,[a],150);assert.equal(p.hp,hp);assert.ok(e.stunUntil>b.time);
 });
