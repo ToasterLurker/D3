@@ -17,7 +17,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.2.0';
+const BUILD_VERSION = '0.2.1';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -276,7 +276,7 @@ class ArenaScene extends Phaser.Scene {
       g.fillStyle(parseInt(t.color.slice(1),16),1).fillCircle(p.x,p.y,ARENA.radius);
       g.lineStyle(2,0xc7e2db,0.9).strokeCircle(p.x,p.y,ARENA.radius);
       this.combat.drawWeapon(g,t.id,p.x,p.y,p.angle);
-      this.combat.drawPlayerStatus(g,t.id,p.x,p.y,!!t.dodge?.ticks);
+      this.combat.drawPlayerStatus(g,t.id,p.x,p.y,!!t.dodge?.ticks,p.angle);
       r.name.setPosition(p.x,p.y-33);
     }
   }
@@ -290,7 +290,7 @@ class ArenaScene extends Phaser.Scene {
     g.lineStyle(2,0xc7f5e6,1).strokeCircle(x,y,ARENA.radius);
     const f={x:Math.cos(angle),y:Math.sin(angle)},s={x:-f.y,y:f.x};
     this.combat.drawWeapon(g,net.world?.self.id??'',x,y,angle,net.world?.loadout??DEFAULT_LOADOUT);
-    this.combat.drawPlayerStatus(g,net.world?.self.id??'',x,y,!!this.state.dodge?.ticks);
+    this.combat.drawPlayerStatus(g,net.world?.self.id??'',x,y,!!this.state.dodge?.ticks,angle);
     g.fillStyle(0x203730,1).fillPoints([
       {x:x+f.x*10,y:y+f.y*10},{x:x-f.x*3+s.x*5,y:y-f.y*3+s.y*5},{x:x-f.x*3-s.x*5,y:y-f.y*3-s.y*5}
     ],true);

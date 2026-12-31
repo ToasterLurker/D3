@@ -10,10 +10,10 @@ export type Shape='cone'|'circle'|'line';
 export interface Area {shape:Shape;x:number;y:number;angle:number;range:number;width:number}
 export interface Telegraph extends Area {start:number;growEnd:number;hitAt:number;damage:number;healing:boolean;parryable:boolean;status?:'poison'}
 export interface Enemy {id:string;kind:EnemyKind;modifier?:'shielded'|'vampiric';x:number;y:number;hp:number;maxHp:number;radius:number;angle:number;nextAt:number;stunUntil:number;slowUntil:number;poisonUntil:number;poisonNext:number;attack:Telegraph|null;waypoint?:{x:number;y:number};pathAt:number;turn:number}
-export interface Combatant {id:string;loadout:Loadout;hp:number;maxHp:number;resource:number;maxResource:number;ready:number[];parryUntil:number;guardUntil:number;dodgeUntil:number;potionAt:number;reloadUntil:number;lastCombat:number;poisonUntil:number;poisonNext:number;deadAt:number|null;interact:boolean;interactAt:number;revive:number;actions:number}
+export interface Combatant {id:string;loadout:Loadout;hp:number;maxHp:number;resource:number;maxResource:number;ready:number[];parryUntil:number;lastParryableHitAt?:number;guardUntil:number;dodgeUntil:number;potionAt:number;reloadUntil:number;lastCombat:number;poisonUntil:number;poisonNext:number;deadAt:number|null;interact:boolean;interactAt:number;revive:number;actions:number}
 export interface Projectile {id:number;x:number;y:number;angle:number;speed:number;remaining:number;damage:number;element:Damage;owner:string;radius:number;slow:boolean;poison:boolean}
-export type EffectKind='swing'|'shot'|'burst'|'line'|'guard'|'parry'|'parried'|'dodge'|'hit'|'heal'|'enemyHit'|'death'|'evade'|'reload'|'revive';
-export interface CombatEvent {id:number;t:number;kind:EffectKind;x:number;y:number;angle?:number;range?:number;width?:number;shape?:Shape;element?:Damage;actor?:string;target?:string;amount?:number;slot?:number;sequence?:number}
+export type EffectKind='swing'|'shot'|'burst'|'line'|'guard'|'parry'|'parried'|'parryFailed'|'dodge'|'hit'|'heal'|'enemyHit'|'death'|'evade'|'reload'|'revive';
+export interface CombatEvent {id:number;t:number;kind:EffectKind;x:number;y:number;angle?:number;range?:number;width?:number;shape?:Shape;element?:Damage;actor?:string;target?:string;amount?:number;slot?:number;sequence?:number;parryFailure?:'early'|'late'|'missed'}
 export interface Battle {time:number;enemies:Enemy[];players:Record<string,Combatant>;projectiles:Projectile[];events:CombatEvent[];nextId:number;bossSpawned:boolean;complete:boolean;scale:number;seed:number}
 export interface Actor {id:string;position:PlayerState}
 export interface CombatView {type:'combat';room:string;time:number;enemies:Enemy[];players:Combatant[];projectiles:Projectile[];events:CombatEvent[];bossSpawned:boolean;complete:boolean}
@@ -103,16 +103,17 @@ function random(b:Battle){b.seed=(Math.imul(b.seed,1664525)+1013904223)>>>0;retu
 function healPlayer(b:Battle,a:Actor,p:Combatant,amount:number){
  const n=Math.min(p.maxHp-p.hp,Math.round(amount));if(n<=0)return;p.hp+=n;emit(b,{kind:'heal',x:a.position.x,y:a.position.y,amount:n,target:a.id});
 }
-function hurtPlayer(b:Battle,a:Actor,p:Combatant,n:number,attacker?:Enemy,parryable=false,status?:'poison'){
+function hurtPlayer(b:Battle,a:Actor,p:Combatant,n:number,attacker?:Enemy,parryable=false,status?:'poison',impactAt=b.time){
  if(p.hp<=0)return;
  const loc={x:a.position.x,y:a.position.y};
  if(p.dodgeUntil>b.time){emit(b,{kind:'evade',...loc,target:a.id});return;}
- if(parryable&&p.parryUntil>=b.time&&p.parryUntil>0){
+ if(parryable&&p.parryUntil>=impactAt&&p.parryUntil>0&&impactAt>=p.parryUntil-PARRY_WINDOW){
   p.parryUntil=0;if(attacker){attacker.stunUntil=b.time+950;attacker.attack=null;}
-  emit(b,{kind:'parried',...loc,actor:a.id,target:attacker?.id});return;
+  emit(b,{kind:'parried',...loc,angle:a.position.angle,actor:a.id,target:attacker?.id});return;
  }
  if(attacker&&random(b)<Math.min(.18,p.loadout.stats.dex*.003)){emit(b,{kind:'evade',...loc,target:a.id});return;}
  const damage=Math.min(p.hp,Math.max(1,Math.round(n*(p.guardUntil>b.time?.5:1))));
+ if(parryable&&attacker)p.lastParryableHitAt=impactAt;
  p.hp-=damage;if(attacker?.modifier==='vampiric'){const amount=Math.min(attacker.maxHp-attacker.hp,Math.ceil(damage*.40));if(amount>0){attacker.hp+=amount;emit(b,{kind:'heal',x:attacker.x,y:attacker.y,amount,target:attacker.id});}}p.lastCombat=b.time;p.revive=0;if(p.interact)for(const other of Object.values(b.players))if(other.hp<=0)other.revive=0;p.interact=false;
  if(p.loadout.kit==='warrior')p.resource=Math.min(p.maxResource,p.resource+10);
  if(status){p.poisonUntil=b.time+3000;p.poisonNext=b.time+600;}
@@ -140,10 +141,10 @@ function windup(b:Battle,e:Enemy,target:Actor|null,ally?:Enemy):Telegraph{
 function triggerEnemy(b:Battle,e:Enemy,a:Telegraph,actors:Actor[]){
  emit(b,{kind:'enemyHit',x:a.x,y:a.y,angle:a.angle,range:a.range,width:a.width,shape:a.shape,element:a.healing?'frost':a.status?'poison':'fire'});
  if(a.healing){for(const ally of b.enemies)if(ally.hp>0&&areaContains(a,ally,ally.radius)){const n=Math.min(ally.maxHp-ally.hp,Math.round(19*b.scale));if(n>0){ally.hp+=n;emit(b,{kind:'heal',x:ally.x,y:ally.y,amount:n,target:ally.id});}}}
- else for(const actor of actors){const p=b.players[actor.id];if(p&&areaContains(a,actor.position,ARENA.radius)&&(a.shape==='circle'||segmentClear(e,actor.position)))hurtPlayer(b,actor,p,a.damage,e,a.parryable,a.status);}
+ else for(const actor of actors){const p=b.players[actor.id];if(p&&areaContains(a,actor.position,ARENA.radius)&&(a.shape==='circle'||segmentClear(e,actor.position)))hurtPlayer(b,actor,p,a.damage,e,a.parryable,a.status,a.hitAt);}
 }
 function restore(b:Battle,a:Actor,p:Combatant,checkpoint:boolean){
- p.hp=Math.round(p.maxHp*(checkpoint?1:.55));p.deadAt=null;p.poisonUntil=0;p.revive=0;p.interact=false;
+ p.hp=Math.round(p.maxHp*(checkpoint?1:.55));p.deadAt=null;p.parryUntil=0;p.lastParryableHitAt=undefined;p.poisonUntil=0;p.revive=0;p.interact=false;
  const next=combatPosition(checkpoint?createPlayer():a.position,p.loadout.stats.dex);Object.assign(a.position,next);
  emit(b,{kind:'revive',x:a.position.x,y:a.position.y,target:a.id});
 }
@@ -187,6 +188,17 @@ function updateRoom(b:Battle,actors:Actor[],dt:number){
   if(d<=s.range&&b.time>=e.nextAt&&(e.kind==='caster'||segmentClear(e,target.position))){e.attack=windup(b,e,target);continue;}
   if((e.kind==='shooter'||e.kind==='caster')&&d<135)moveEnemy(b,e,target.position,dt,true);
   else if(d>s.range*.85)moveEnemy(b,e,target.position,dt);
+ }
+ // Resolve expired windows after enemy strikes, so an impact at the exact deadline can still parry.
+ for(const actor of actors){
+  const p=b.players[actor.id];if(!p||!p.parryUntil||p.parryUntil>b.time)continue;
+  const started=p.parryUntil-PARRY_WINDOW;
+  const upcoming=b.enemies.some(e=>e.hp>0&&e.attack&&e.attack.parryable&&!e.attack.healing&&e.attack.hitAt>p.parryUntil&&areaContains(e.attack,actor.position,ARENA.radius)&&(e.attack.shape==='circle'||segmentClear(e,actor.position)));
+  const recent=p.lastParryableHitAt;
+  const late=recent!==undefined&&recent<=started&&started-recent<=350;
+  const earlyHit=recent!==undefined&&recent>p.parryUntil&&recent<=b.time;
+  p.parryUntil=0;
+  emit(b,{kind:'parryFailed',x:actor.position.x,y:actor.position.y,angle:actor.position.angle,actor:actor.id,parryFailure:late?'late':upcoming||earlyHit?'early':'missed'});
  }
  for(const p of b.projectiles){
   let remaining=Math.min(p.remaining,p.speed*dt/1000);

@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { Action } from '../shared/protocol.ts';
 import type { InputFrame } from '../shared/protocol.ts';
 import type { PlayerState } from '../shared/simulation.ts';
-import { abilities, abilityCooldown, SLOT_ACTIONS, SLOT_KEYS, resourceName, DEFAULT_LOADOUT } from '../shared/combat-data.ts';
+import { abilities, abilityCooldown, SLOT_ACTIONS, SLOT_KEYS, resourceName, DEFAULT_LOADOUT, PARRY_WINDOW } from '../shared/combat-data.ts';
 import type { Loadout, Damage, Weapon } from '../shared/combat-data.ts';
 import { telegraphStage } from '../shared/combat.ts';
 import type { CombatView, CombatEvent, Area, Enemy, Combatant } from '../shared/combat.ts';
@@ -34,6 +34,7 @@ export class CombatVisual{
  private seen=0;
  private fx:Fx[]=[];
  private poses=new Map<string,Fx>();
+ private parries=new Map<string,Fx>();
  private enemies=new Map<string,{x:number;y:number;label:Phaser.GameObjects.Text}>();
  private floaters:{obj:Phaser.GameObjects.Text;y:number;start:number}[]=[];
  private predictedReady:number[]=[0,0,0,0,0,0];
@@ -50,7 +51,7 @@ export class CombatVisual{
   this.effects=scene.add.graphics().setDepth(4.5);
  }
  clear(){
-  this.view=null;this.seen=0;this.fx=[];this.poses.clear();this.predictedReady=[0,0,0,0,0,0];this.predictedActions=0;this.predictedKeys.clear();
+  this.view=null;this.seen=0;this.fx=[];this.poses.clear();this.parries.clear();this.predictedReady=[0,0,0,0,0,0];this.predictedActions=0;this.predictedKeys.clear();
   for(const e of this.enemies.values())e.label.destroy();this.enemies.clear();
   for(const f of this.floaters)f.obj.destroy();this.floaters=[];
   this.telegraphs.clear();this.art.clear();this.effects.clear();hud('combat-hud').hidden=true;hud('combat-objective').hidden=true;
@@ -67,6 +68,13 @@ export class CombatVisual{
   }
   for(const event of v.events)if(event.id>this.seen){
    this.seen=Math.max(this.seen,event.id);
+   if(event.kind==='parry'&&event.actor){
+    const current=this.parries.get(event.actor);
+    if(event.actor===self&&current?.event.kind==='parry'&&current.event.id===-1&&current.event.sequence===event.sequence){
+     current.event=event;this.predictedKeys.delete(event.sequence!);continue;
+    }
+    this.addFx(event);continue;
+   }
    if(event.actor===self&&event.sequence!==undefined&&event.slot!==undefined){const predicted=this.poses.get(self);if(this.predictedKeys.has(event.sequence)||(predicted&&predicted.event.slot===event.slot&&performance.now()-predicted.born<280)){this.predictedKeys.delete(event.sequence);continue;}}
    this.addFx(event);
   }
@@ -75,10 +83,11 @@ export class CombatVisual{
  }
  private addFx(event:CombatEvent){
   const born=performance.now(),fx={event,born};this.fx.push(fx);if(this.fx.length>90)this.fx.shift();
+  if(event.actor&&['parry','parried','parryFailed'].includes(event.kind))this.parries.set(event.actor,fx);
   if(event.actor&&['swing','shot','burst','line','guard','parry'].includes(event.kind)&&event.slot!==undefined)this.poses.set(event.actor,fx);
-  if(['hit','heal','evade','parried','revive'].includes(event.kind)){
-   const text=event.kind==='hit'?String(event.amount??0):event.kind==='heal'?'+'+event.amount:event.kind==='parried'?'PARRY!':event.kind==='evade'?'EVADE':'REVIVED';
-   const tint=event.kind==='heal'||event.kind==='revive'?'#9ceca6':event.kind==='parried'?'#fff0a1':event.kind==='evade'?'#a8e0f9':event.target===this.self?'#ff8d91':'#fff0d1';
+  if(['hit','heal','evade','parried','parryFailed','revive'].includes(event.kind)){
+   const text=event.kind==='hit'?String(event.amount??0):event.kind==='heal'?'+'+event.amount:event.kind==='parried'?'SUCCESS':event.kind==='parryFailed'?(event.parryFailure==='early'?'TOO EARLY':event.parryFailure==='late'?'TOO LATE':'MISSED'):event.kind==='evade'?'EVADE':'REVIVED';
+   const tint=event.kind==='heal'||event.kind==='revive'?'#9ceca6':event.kind==='parried'?'#61f29b':event.kind==='parryFailed'?'#ff656d':event.kind==='evade'?'#a8e0f9':event.target===this.self?'#ff8d91':'#fff0d1';
    const obj=this.scene.add.text(event.x,event.y-30,text,{fontSize:'17px',fontStyle:'bold',color:tint,stroke:'#15191d',strokeThickness:3}).setOrigin(.5).setDepth(7);
    this.floaters.push({obj,y:event.y-30,start:born});if(this.floaters.length>50)this.floaters.shift()?.obj.destroy();
   }
@@ -120,11 +129,29 @@ export class CombatVisual{
    g.fillStyle(0xd1adfa,1).fillPoints(polygon(bx+c*27,by+s*27,8,4,a),true);
   }
  }
- drawPlayerStatus(g:Phaser.GameObjects.Graphics,id:string,x:number,y:number,dodge=false){
+ drawPlayerStatus(g:Phaser.GameObjects.Graphics,id:string,x:number,y:number,dodge=false,angle=0){
   const p=this.view?.players.find(a=>a.id===id);if(!p)return;
   bar(g,x,y-29,39,p.hp/p.maxHp,0x78c98a);
   if(p.guardUntil>this.time){g.lineStyle(3,0x9bbdfc,.85).strokeCircle(x,y,24);}
-  if(p.parryUntil>this.time){g.lineStyle(3,0xf6e6a1,1).strokeCircle(x,y,29);}
+  const parry=this.parries.get(id);
+  if(parry){
+   const age=performance.now()-parry.born,kind=parry.event.kind;
+   const arc=(r:number,width:number,tint:number,alpha:number,half=1.12)=>{
+    g.lineStyle(width,tint,alpha);g.beginPath();g.arc(x,y,r,angle-half,angle+half);g.strokePath();
+   };
+   if(kind==='parry'&&p.hp>0&&(id===this.self?age<PARRY_WINDOW:p.parryUntil>this.time)){
+    arc(31,10,0x8ed8ff,.28);arc(31,4,0xe9f7ff,1);arc(35,1.5,0xb1e6ff,.85);
+   }else if(kind==='parried'&&age<480){
+    const t=age/480;arc(31+24*t,7*(1-t)+1,0x52f28b,1-t);arc(31+39*t,2,0xbaffce,(1-t)*.8);
+   }else if(kind==='parryFailed'&&age<430){
+    const t=age/430;if(t<.3)arc(31+10*t,6,0xff475c,1-t/.3);
+    for(let i=0;i<11;i++){
+     const a=angle-1.12+i*2.24/10+(i%2?1:-1)*t*.25,r=31+t*(18+i%3*9);
+     const px=x+Math.cos(a)*r,py=y+Math.sin(a)*r;
+     g.fillStyle(0xff5b67,1-t).fillPoints(polygon(px,py,4*(1-t)+1,3,a+t*3),true);
+    }
+   }
+  }
   if(p.poisonUntil>this.time){g.lineStyle(2,0xa0d16d,.9).strokeCircle(x,y,21);}
   if(dodge||p.dodgeUntil>this.time){g.lineStyle(2,0x8cdcf6,.75).strokeCircle(x,y,25);}
   if(p.hp<=0){g.lineStyle(4,0xff797d,1).lineBetween(x-13,y-13,x+13,y+13);g.lineBetween(x+13,y-13,x-13,y+13);}
@@ -146,7 +173,10 @@ export class CombatVisual{
    const poly=polygon(p.x,p.y,e.radius,n,e.angle);g.fillStyle(tint,1).fillPoints(poly,true);g.lineStyle(2,0xf5dfca,.85).strokePoints(poly,true);
    g.fillStyle(0x26252b,1).fillCircle(p.x,p.y,e.kind==='boss'?10:5);
    if(e.kind==='support'){g.lineStyle(3,0xe3ffd5,1).lineBetween(p.x-7,p.y,p.x+7,p.y);g.lineBetween(p.x,p.y-7,p.x,p.y+7);}
-   if(e.stunUntil>time)g.lineStyle(2,0xfff3af,.9).strokeCircle(p.x,p.y,e.radius+9);
+   if(e.stunUntil>time){
+    g.lineStyle(2,0xfff3af,.9).strokeCircle(p.x,p.y,e.radius+9);
+    for(let i=0;i<3;i++){const a=now/180+i*Math.PI*2/3;g.fillStyle(0xffeb88,1).fillPoints(polygon(p.x+Math.cos(a)*(e.radius+11),p.y+Math.sin(a)*(e.radius+11),4,4,a),true);}
+   }
    if(e.slowUntil>time)g.lineStyle(2,0x8fdcff,.9).strokeCircle(p.x,p.y,e.radius+3);
    p.label.setPosition(p.x,p.y-e.radius-26);bar(g,p.x,p.y-e.radius-12,e.kind==='boss'?85:42,e.hp/e.maxHp,0xe87472);
   }
@@ -169,9 +199,10 @@ export class CombatVisual{
    }else if(e.kind==='shot'){
     const angle=e.angle??0;eg.lineStyle(4,t,alpha).lineBetween(e.x+Math.cos(angle)*28,e.y+Math.sin(angle)*28,e.x+Math.cos(angle)*(45+progress*30),e.y+Math.sin(angle)*(45+progress*30));
    }else if(e.kind==='death'){eg.lineStyle(3,0xeeb2a0,alpha).strokeCircle(e.x,e.y,15+progress*30);}
-   else if(e.kind==='parry'||e.kind==='parried'||e.kind==='guard'||e.kind==='revive'){eg.lineStyle(3,e.kind==='parried'?0xfff0a1:0x9ddae8,alpha).strokeCircle(e.x,e.y,22+progress*27);}
+   else if(e.kind==='guard'||e.kind==='revive'){eg.lineStyle(3,0x9ddae8,alpha).strokeCircle(e.x,e.y,22+progress*27);}
   }
-  this.floaters=this.floaters.filter(f=>{const p=(now-f.start)/800;if(p>=1){f.obj.destroy();return false;}f.obj.setY(f.y-p*42).setAlpha(1-p*.8);return true;});
+  this.floaters=this.floaters.filter(f=>{const p=(now-f.start)/800;if(p>=1){f.obj.destroy();return false;}f.obj.setY(f.y-p*42).setAlpha(1-p);return true;});
+  for(const [id,f] of this.parries)if(now-f.born>650)this.parries.delete(id);
   for(const [id,f] of this.poses)if(now-f.born>400)this.poses.delete(id);
   if(now-this.lastHud>=75){this.lastHud=now;this.updateHud(state);}
  }

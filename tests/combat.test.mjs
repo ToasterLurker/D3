@@ -49,9 +49,9 @@ function strike(parry,parryable=true){
  return {b,p,a,e,hp};
 }
 test('well timed parry negates damage and staggers, early parry and unparryable attacks fail',()=>{
- const good=strike(true);assert.equal(good.p.hp,good.hp);assert.ok(good.e.stunUntil>good.b.time);assert.ok(good.b.events.some(e=>e.kind==='parried'));
- const early=strike(false);assert.ok(early.p.hp<early.hp);
- const unblockable=strike(true,false);assert.ok(unblockable.p.hp<unblockable.hp);
+ const good=strike(true);assert.equal(good.p.hp,good.hp);assert.ok(good.e.stunUntil>good.b.time);assert.equal(good.e.stunUntil-good.b.time,950);assert.equal(good.b.events.filter(e=>e.kind==='parried').length,1);tick(good.b,[good.a],250);assert.equal(good.b.events.some(e=>e.kind==='parryFailed'),false);
+ const early=strike(false);assert.ok(early.p.hp<early.hp);assert.equal(early.b.events.find(e=>e.kind==='parryFailed')?.parryFailure,'early');
+ const unblockable=strike(true,false);assert.ok(unblockable.p.hp<unblockable.hp);tick(unblockable.b,[unblockable.a],100);assert.equal(unblockable.b.events.find(e=>e.kind==='parryFailed')?.parryFailure,'missed');
 });
 test('dodge movement is predicted from same input, spends charge, recharges, avoids damage',()=>{
  const {b,p,a}=setup();const before=a.position.x;
@@ -99,4 +99,31 @@ test('shielded elite resists damage unless staggered, vampiric caster heals on h
  const caster=b.enemies.find(e=>e.kind==='caster');place(caster,800,460);caster.hp=10;
  caster.attack={shape:'circle',x:700,y:460,angle:0,range:90,width:0,start:0,growEnd:0,hitAt:b.time+25,damage:20,healing:false,parryable:false};
  tick(b,[a],25);assert.ok(caster.hp>10);
+});
+
+ test('late parry reports a recent eligible hit only after the full window',()=>{
+  const {b,p,a}=setup();const e=b.enemies[0];place(e,750,460);
+  for(const other of b.enemies.slice(1))other.hp=0;
+  e.attack={shape:'circle',x:700,y:460,angle:0,range:80,width:0,start:0,growEnd:0,hitAt:100,damage:30,healing:false,parryable:true};
+  tick(b,[a],125);assert.ok(p.hp<p.maxHp);act(b,a,p,Action.Ability1);
+  tick(b,[a],199);assert.equal(b.events.some(e=>e.kind==='parryFailed'),false);
+  tick(b,[a],1);assert.equal(b.events.find(e=>e.kind==='parryFailed')?.parryFailure,'late');assert.equal(p.parryUntil,0);
+  tick(b,[a],250);assert.equal(b.events.filter(e=>e.kind==='parryFailed').length,1);
+ });
+ test('parry at exact expiry succeeds without a red failure and empty parry is missed',()=>{
+  const {b,p,a}=setup();const e=b.enemies[0];place(e,750,460);
+  for(const other of b.enemies.slice(1))other.hp=0;
+  e.attack={shape:'circle',x:700,y:460,angle:0,range:80,width:0,start:0,growEnd:0,hitAt:200,damage:30,healing:false,parryable:true};
+  act(b,a,p,Action.Ability1);tick(b,[a],200);assert.equal(p.hp,p.maxHp);assert.ok(b.events.some(e=>e.kind==='parried'));assert.ok(!b.events.some(e=>e.kind==='parryFailed'));
+  const empty=setup();for(const e of empty.b.enemies)place(e,100,100);
+  act(empty.b,empty.a,empty.p,Action.Ability1);tick(empty.b,[empty.a],200);
+  assert.equal(empty.b.events.find(e=>e.kind==='parryFailed')?.parryFailure,'missed');
+ });
+
+test('parry checks scheduled impact time even when the simulation tick lands after expiry',()=>{
+ const {b,p,a}=setup();const e=b.enemies[0];place(e,750,460);
+ for(const other of b.enemies.slice(1))other.hp=0;
+ e.attack={shape:'circle',x:700,y:460,angle:0,range:80,width:0,start:0,growEnd:0,hitAt:204,damage:30,healing:false,parryable:true};
+ tick(b,[a],5);act(b,a,p,Action.Ability1);tick(b,[a],175);tick(b,[a],30);
+ assert.equal(p.hp,p.maxHp);assert.ok(b.events.some(e=>e.kind==='parried'));assert.ok(!b.events.some(e=>e.kind==='parryFailed'));
 });
