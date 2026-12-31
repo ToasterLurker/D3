@@ -21,7 +21,7 @@ export default {
   async fetch(req:Request,env:Env):Promise<Response>{
     const url=new URL(req.url);
     if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);
-    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:2,version:'0.2.2'});
+    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:2,version:'0.2.3'});
     if(!((url.pathname==='/api/session'&&req.method==='POST')||(url.pathname==='/api/socket'&&req.method==='GET'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')))return json({error:'Not found'},404);
     if(req.headers.get('Origin')!==url.origin)return json({error:'Origin rejected'},403);
     return env.WORLD.get(env.WORLD.idFromName('phase-one-world')).fetch(req);
@@ -55,7 +55,7 @@ export class GameWorld extends DurableObject<Env>{
     const p=addCombatant(entry.battle,c.profile.id,c.loadout??DEFAULT_LOADOUT);
     if(!c.position.dodge)c.position=combatPosition(c.position,p.loadout.stats.dex,blockMask(p.loadout));
     c.position.blockMask=blockMask(p.loadout);c.position.blocking=false;p.blocking=false;
-    c.position.downed=p.hp<=0;p.interact=false;p.actions=0;
+    c.position.downed=p.hp<=0;p.interact=false;p.actions=0;p.channel=undefined;p.volley=undefined;p.guardUntil=0;
     this.attach(c);
     return entry;
   }

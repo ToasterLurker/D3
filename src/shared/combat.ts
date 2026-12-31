@@ -10,8 +10,10 @@ export type Shape='cone'|'circle'|'line';
 export interface Area {shape:Shape;x:number;y:number;angle:number;range:number;width:number}
 export interface Telegraph extends Area {start:number;growEnd:number;hitAt:number;damage:number;healing:boolean;parryable:boolean;status?:'poison'}
 export interface Enemy {id:string;kind:EnemyKind;modifier?:'shielded'|'vampiric';x:number;y:number;hp:number;maxHp:number;radius:number;angle:number;nextAt:number;stunUntil:number;slowUntil:number;poisonUntil:number;poisonNext:number;attack:Telegraph|null;waypoint?:{x:number;y:number};pathAt:number;turn:number}
-export interface Combatant {id:string;loadout:Loadout;hp:number;maxHp:number;resource:number;maxResource:number;ready:number[];parryUntil:number;blocking?:boolean;lastParryableHitAt?:number;guardUntil:number;dodgeUntil:number;potionAt:number;reloadUntil:number;lastCombat:number;poisonUntil:number;poisonNext:number;deadAt:number|null;interact:boolean;interactAt:number;revive:number;actions:number}
-export interface Projectile {id:number;x:number;y:number;angle:number;speed:number;remaining:number;damage:number;element:Damage;owner:string;radius:number;slow:boolean;poison:boolean}
+export interface Channel {kind:'laser'|'whirlwind';slot:number;start:number;until:number;next:number}
+export interface Volley {slot:number;remaining:number;next:number}
+export interface Combatant {channel?:Channel;volley?:Volley;id:string;loadout:Loadout;hp:number;maxHp:number;resource:number;maxResource:number;ready:number[];parryUntil:number;blocking?:boolean;lastParryableHitAt?:number;guardUntil:number;dodgeUntil:number;potionAt:number;reloadUntil:number;lastCombat:number;poisonUntil:number;poisonNext:number;deadAt:number|null;interact:boolean;interactAt:number;revive:number;actions:number}
+export interface Projectile {id:number;x:number;y:number;angle:number;speed:number;remaining:number;damage:number;element:Damage;owner:string;radius:number;slow:boolean;poison:boolean;blastRadius?:number}
 export type EffectKind='swing'|'shot'|'burst'|'line'|'guard'|'parry'|'parried'|'blocked'|'parryFailed'|'dodge'|'hit'|'heal'|'enemyHit'|'death'|'evade'|'reload'|'revive';
 export interface CombatEvent {id:number;t:number;kind:EffectKind;x:number;y:number;angle?:number;range?:number;width?:number;shape?:Shape;element?:Damage;actor?:string;target?:string;amount?:number;slot?:number;sequence?:number;parryFailure?:'early'|'late'|'missed'}
 export interface Battle {time:number;enemies:Enemy[];players:Record<string,Combatant>;projectiles:Projectile[];events:CombatEvent[];nextId:number;bossSpawned:boolean;complete:boolean;scale:number;seed:number}
@@ -122,7 +124,7 @@ function hurtPlayer(b:Battle,a:Actor,p:Combatant,n:number,attacker?:Enemy,parrya
  if(p.loadout.kit==='warrior')p.resource=Math.min(p.maxResource,p.resource+10);
  if(status){p.poisonUntil=b.time+3000;p.poisonNext=b.time+600;}
  emit(b,{kind:'hit',...loc,amount:damage,target:a.id,element:status?'poison':'physical'});
- if(p.hp===0){p.deadAt=b.time;p.revive=0;p.blocking=false;a.position.blocking=false;a.position.downed=true;if(a.position.dodge)a.position.dodge.ticks=0;emit(b,{kind:'death',...loc,target:a.id});}
+ if(p.hp===0){p.channel=undefined;p.volley=undefined;p.deadAt=b.time;p.revive=0;p.blocking=false;a.position.blocking=false;a.position.downed=true;if(a.position.dodge)a.position.dodge.ticks=0;emit(b,{kind:'death',...loc,target:a.id});}
 }
 export function telegraphStage(a:Telegraph,time:number):{growth:number;flash:boolean;parry:boolean}{
  if(!a.parryable||a.healing)return {growth:Math.max(0,Math.min(1,(time-a.start)/Math.max(1,a.hitAt-a.start))),flash:false,parry:false};
@@ -149,7 +151,7 @@ function triggerEnemy(b:Battle,e:Enemy,a:Telegraph,actors:Actor[]){
  else for(const actor of actors){const p=b.players[actor.id];if(p&&areaContains(a,actor.position,ARENA.radius)&&(a.shape==='circle'||segmentClear(e,actor.position)))hurtPlayer(b,actor,p,a.damage,e,a.parryable,a.status,a.hitAt);}
 }
 function restore(b:Battle,a:Actor,p:Combatant,checkpoint:boolean){
- p.hp=Math.round(p.maxHp*(checkpoint?1:.55));p.deadAt=null;p.parryUntil=0;p.blocking=false;p.lastParryableHitAt=undefined;p.poisonUntil=0;p.revive=0;p.interact=false;
+ p.channel=undefined;p.volley=undefined;p.hp=Math.round(p.maxHp*(checkpoint?1:.55));p.deadAt=null;p.parryUntil=0;p.blocking=false;p.lastParryableHitAt=undefined;p.poisonUntil=0;p.revive=0;p.interact=false;
  const next=combatPosition(checkpoint?createPlayer():a.position,p.loadout.stats.dex,blockMask(p.loadout));Object.assign(a.position,next);
  emit(b,{kind:'revive',x:a.position.x,y:a.position.y,target:a.id});
 }
@@ -166,6 +168,17 @@ function updateRoom(b:Battle,actors:Actor[],dt:number){
    continue;
   }
   if(p.poisonUntil>b.time&&p.poisonNext<=b.time){p.poisonNext=b.time+600;hurtPlayer(b,a,p,3);}
+  if(p.hp<=0)continue;
+  if(p.channel){
+   const c=p.channel,ability=abilities(p.loadout)[c.slot];
+   while(c.next<=b.time&&c.next<c.until){channelHit(b,a,p,ability);c.next+=ability.interval??250;}
+   if(b.time>=c.until)p.channel=undefined;
+  }
+  if(p.volley){
+   const v=p.volley,ability=abilities(p.loadout)[v.slot];
+   if(a.position.blocking||p.channel)p.volley=undefined;
+   else {while(v.remaining>0&&v.next<=b.time){fireProjectile(b,a,p,ability,a.position.angle);v.remaining--;v.next+=ability.interval??120;}if(!v.remaining)p.volley=undefined;}
+  }
   const out=b.time-p.lastCombat>=5000&&!b.enemies.some(e=>e.hp>0&&distance(e,a.position)<235&&!b.complete);
   if(p.loadout.kit==='warrior'){if(out)p.resource=Math.max(0,p.resource-dt*.012);}
   else if(p.loadout.kit==='ranger'){if(p.reloadUntil&&b.time>=p.reloadUntil){p.resource=p.maxResource;p.reloadUntil=0;}if(out&&!p.reloadUntil)p.resource=p.maxResource;}
@@ -210,9 +223,14 @@ function updateRoom(b:Battle,actors:Actor[],dt:number){
   while(remaining>0&&p.remaining>0){
    const step=Math.min(8,remaining);remaining-=step;p.remaining-=step;
    p.x+=Math.cos(p.angle)*step;p.y+=Math.sin(p.angle)*step;
-   if(!canOccupy(p.x,p.y,p.radius)){p.remaining=0;break;}
+   if(!canOccupy(p.x,p.y,p.radius)){p.x-=Math.cos(p.angle)*step;p.y-=Math.sin(p.angle)*step;p.remaining=0;break;}
    const target=b.enemies.find(e=>e.hp>0&&distance(e,p)<=e.radius+p.radius);
-   if(target){hurtEnemy(b,target,p.damage,p.owner,p.element,p.slow,p.poison);p.remaining=0;break;}
+   if(target){if(!p.blastRadius)hurtEnemy(b,target,p.damage,p.owner,p.element,p.slow,p.poison);p.remaining=0;break;}
+  }
+  if(p.remaining<=0&&p.blastRadius){
+   const area:Area={shape:'circle',x:p.x,y:p.y,angle:0,range:p.blastRadius,width:0};
+   emit(b,{kind:'burst',...area,element:p.element,actor:p.owner});
+   for(const e of b.enemies)if(e.hp>0&&areaContains(area,e,e.radius)&&segmentClear(p,e))hurtEnemy(b,e,p.damage,p.owner,p.element);
   }
  }
  b.projectiles=b.projectiles.filter(p=>p.remaining>0);
@@ -226,23 +244,45 @@ export function advanceBattle(b:Battle,actors:Actor[],elapsedMs:number){
  let time=Math.min(200,Math.max(0,elapsedMs));
  while(time>0){const dt=Math.min(time,25);time-=dt;updateRoom(b,actors,dt);}
 }
+export function beamRange(x:number,y:number,angle:number,range:number){
+ for(let d=8;d<=range;d+=8)if(!canOccupy(x+Math.cos(angle)*d,y+Math.sin(angle)*d,2))return d-8;
+ return range;
+}
+function fireProjectile(b:Battle,actor:Actor,p:Combatant,a:Ability,angle:number){
+ if(b.projectiles.length>=100)return;
+ const {x,y}=actor.position;
+ b.projectiles.push({id:b.nextId++,x:x+Math.cos(angle)*21,y:y+Math.sin(angle)*21,angle,speed:a.speed??600,remaining:a.range,damage:statDamage(a.base,a.grade,p.loadout.stats[a.stat]),element:a.element,owner:p.id,radius:a.kind==='explosive'?10:a.element==='physical'?4:8,slow:!!a.slow,poison:!!a.poison,blastRadius:a.kind==='explosive'?a.radius:undefined});
+}
+function channelHit(b:Battle,actor:Actor,p:Combatant,a:Ability){
+ const {x,y,angle}=actor.position,laser=a.kind==='laser',area:Area={shape:laser?'line':'circle',x,y,angle,range:laser?beamRange(x,y,angle,a.range):a.range,width:a.radius??0};
+ const damage=statDamage(a.base,a.grade,p.loadout.stats[a.stat]);
+ for(const e of b.enemies)if(e.hp>0&&areaContains(area,e,e.radius)&&segmentClear(actor.position,e))hurtEnemy(b,e,damage,p.id,a.element);
+ p.lastCombat=b.time;
+}
 function attack(b:Battle,actor:Actor,p:Combatant,a:Ability,slot:number,frame:InputFrame){
  if(a.kind==='block'||a.kind==='none'||(a.kind==='parry'&&p.parryUntil>b.time))return false;
- if(p.ready[slot]>b.time||p.resource<a.cost||p.reloadUntil>b.time)return false;
+ if(p.ready[slot]>b.time||p.resource<a.cost||p.reloadUntil>b.time||p.channel)return false;
+ if((a.kind==='laser'||a.kind==='whirlwind')&&(actor.position.dodge?.ticks||frame.actions&Action.Dodge||(a.kind==='laser'&&(frame.moveX||frame.moveY))))return false;
  p.ready[slot]=b.time+abilityCooldown(p.loadout,a,slot);p.resource-=a.cost;p.interact=false;
  if(slot<2&&p.loadout.kit==='warrior')p.resource=Math.min(p.maxResource,p.resource+3);
  if(a.refill)p.resource=Math.min(p.maxResource,p.resource+a.refill);
  const {x,y,angle}=actor.position,damage=statDamage(a.base,a.grade,p.loadout.stats[a.stat]);
  const event={actor:actor.id,x,y,angle,range:a.range,width:a.halfAngle??a.radius??0,element:a.element,slot,sequence:frame.sequence};
- if(a.kind==='parry'){p.parryUntil=b.time+PARRY_WINDOW;emit(b,{...event,kind:'parry'});return true;}
+ if(a.kind==='parry'){for(let i=0;i<2;i++)if(abilities(p.loadout)[i].kind==='parry')p.ready[i]=Math.max(p.ready[i],p.ready[slot]);p.parryUntil=b.time+PARRY_WINDOW;emit(b,{...event,kind:'parry'});return true;}
  if(a.kind==='guard'){p.guardUntil=b.time+3000;emit(b,{...event,kind:'guard'});return true;}
  p.lastCombat=b.time;
- if(a.kind==='shot'||a.kind==='reloadShot'){
+ if(a.kind==='laser'||a.kind==='whirlwind'){
+  p.volley=undefined;p.channel={kind:a.kind,slot,start:b.time,until:b.time+(a.duration??3000),next:b.time+(a.interval??250)};
+  channelHit(b,actor,p,a);return true;
+ }
+ if(a.kind==='rapid'){
+  fireProjectile(b,actor,p,a,angle);
+  p.volley={slot,remaining:(a.count??5)-1,next:b.time+(a.interval??120)};
+  emit(b,{...event,kind:'shot'});return true;
+ }
+ if(a.kind==='shot'||a.kind==='reloadShot'||a.kind==='explosive'){
   const count=a.count??1;
-  for(let i=0;i<count;i++)if(b.projectiles.length<100){
-   const dir=angle+(i-(count-1)/2)*.22;
-   b.projectiles.push({id:b.nextId++,x:x+Math.cos(dir)*21,y:y+Math.sin(dir)*21,angle:dir,speed:a.speed??600,remaining:a.range,damage,element:a.element,owner:actor.id,radius:a.element==='physical'?4:8,slow:!!a.slow,poison:!!a.poison});
-  }
+  for(let i=0;i<count;i++)fireProjectile(b,actor,p,a,angle+(i-(count-1)/2)*.22);
   emit(b,{...event,kind:'shot'});return true;
  }
  let area:Area={shape:a.kind==='sweep'?'cone':a.kind==='line'?'line':'circle',x,y,angle,range:a.range,width:a.halfAngle??a.radius??0};
@@ -259,7 +299,13 @@ export function combatInput(b:Battle,actor:Actor,p:Combatant,frame:InputFrame,pr
  }
  const pressed=frame.actions&~p.actions;p.actions=frame.actions;
  p.blocking=!!actor.position.blocking;
+ if(p.channel){
+  if((pressed&Action.Dodge)||actor.position.dodge?.ticks||(p.channel.kind==='laser'&&(frame.moveX||frame.moveY)))p.channel=undefined;
+  // Cancellation ticks cannot also use an attack, potion, reload or interaction.
+  p.interact=false;return;
+ }
  if(p.blocking){
+  p.volley=undefined;
   p.interact=false;p.reloadUntil=0;
   if(p.parryUntil>0){p.parryUntil=0;emit(b,{kind:'parryFailed',x:actor.position.x,y:actor.position.y,angle:actor.position.angle,actor:actor.id,parryFailure:'missed'});}
   return;

@@ -25,7 +25,7 @@ test('melee applies damage only in cone and respects cooldown, rage and walls',(
  act(b,a,p,Action.Primary);assert.equal(e.hp,first);
  tick(b,[a],500);act(b,a,p,Action.Primary);assert.ok(e.hp<first);
 });
-test('bow projectile and staff burst mechanically differ, weapon attacks do not cost ammo/mana',()=>{
+test('bow projectile and staff laser mechanically differ, weapon attacks do not cost ammo/mana',()=>{
  const one=setup(kit('bow','ranger'));const e=one.b.enemies[0];place(e,850,460);
  const hp=e.hp,ammo=one.p.resource;act(one.b,one.a,one.p,Action.Primary);assert.equal(e.hp,hp);assert.equal(one.p.resource,ammo);
  tick(one.b,[one.a],250);assert.ok(e.hp<hp);
@@ -131,7 +131,7 @@ test('parry checks scheduled impact time even when the simulation tick lands aft
 test('equipment determines mouse abilities and rejects two-handed combinations',()=>{
  const l={...kit(),mainHand:'buckler',offHand:'wand',kit:'arcane'};
  assert.ok(validLoadout(l));assert.deepEqual(abilities(l).slice(0,2).map(a=>a.kind),['parry','burst']);
- assert.equal(abilities({...l,mainHand:'sword',offHand:'sword'})[1].name,'Whirl');
+ assert.equal(abilities({...l,mainHand:'sword',offHand:'sword'})[1].name,'Circular slash');
  assert.equal(abilities({...l,mainHand:'shield',offHand:'sword'})[0].kind,'block');
  assert.equal(abilities({...l,mainHand:'bow',offHand:null})[1].name,'Fan shot');
  assert.equal(validLoadout({...l,mainHand:'bow',offHand:'shield'}),false);
@@ -166,4 +166,62 @@ test('main hand shield blocks; no parry on warrior skill key; unparryable growth
  act(b,a,p,0);act(b,a,p,Action.Ability1);assert.equal(p.parryUntil,0);
  const t={shape:'line',x:0,y:0,angle:0,range:100,width:10,start:0,growEnd:600,hitAt:1100,damage:10,healing:false,parryable:false};
  assert.equal(telegraphStage(t,550).growth,.5);assert.equal(telegraphStage(t,900).flash,false);assert.equal(telegraphStage(t,900).parry,false);assert.equal(telegraphStage(t,1100).growth,1);
+});
+
+test('all eight weapons and per-hand elemental attributes are validated',()=>{
+ const l={...kit(),mainHand:'wand',offHand:'wand',mainElement:'fire',offElement:'frost'};
+ assert.ok(validLoadout(l));assert.deepEqual(abilities(l).slice(0,2).map(a=>a.element),['fire','frost']);
+ assert.deepEqual(abilities({...l,mainHand:'staff',offHand:null}).slice(0,2).map(a=>a.element),['fire','fire']);
+ assert.equal(abilities(kit('staff'))[0].element,'arcane');assert.ok(!validLoadout({...l,mainElement:'unknown'}));
+ assert.ok(!validLoadout({...l,mainHand:'greatsword'}));assert.ok(validLoadout({...l,mainHand:'greatsword',offHand:null}));
+ assert.ok(validLoadout({...l,mainHand:'crossbow',offHand:'shield'}));
+ for(const k of ['warrior','ranger','elemental','arcane'])assert.ok(abilities({...l,kit:k}).slice(2).every(a=>a.kind==='none'));
+});
+test('laser freely aims, pierces, locks actions, cancels with movement and retains cooldown',()=>{
+ const {b,p,a}=setup({...kit('staff','elemental'),mainElement:'lightning'});
+ for(const e of b.enemies)place(e,100,100);
+ const [front,far,side]=b.enemies;
+ place(front,760,460);place(far,820,460);place(side,700,530);
+ for(const e of [front,far,side])e.hp=e.maxHp=500;
+ act(b,a,p,Action.Secondary);assert.equal(p.channel.kind,'laser');assert.equal(p.channel.until,3000);
+ assert.ok(front.hp<500&&far.hp<500);assert.equal(side.hp,500);
+ const ready=p.ready[1];p.hp=50;
+ act(b,a,p,Action.Primary|Action.Potion|Action.Interact,700,600);
+ const hp=side.hp;tick(b,[a],250);assert.ok(side.hp<hp);
+ assert.equal(p.potionAt,0);assert.equal(p.interact,false);assert.equal(b.projectiles.length,0);
+ const old=a.position,f=frame(0,700,600,1,0);a.position=stepPlayer(old,f,FIXED_DT);combatInput(b,a,p,f,old);
+ assert.equal(p.channel,undefined);assert.ok(a.position.x>old.x);assert.equal(p.ready[1],ready);
+ act(b,a,p,Action.Secondary);assert.equal(p.channel,undefined);
+});
+test('whirlwind moves, ticks full five seconds unless dodge cancels, and cannot use potion',()=>{
+ const {b,p,a}=setup(kit('greatsword'));for(const e of b.enemies)place(e,100,100);
+ const e=b.enemies[0];place(e,760,460);e.hp=e.maxHp=500;
+ act(b,a,p,Action.Secondary);assert.equal(p.channel.kind,'whirlwind');assert.equal(p.channel.until,5000);
+ const before=e.hp,old=a.position,f=frame(Action.Potion,900,460,1,0);p.hp=50;
+ a.position=stepPlayer(old,f,FIXED_DT);combatInput(b,a,p,f,old);assert.ok(a.position.x>old.x);assert.equal(p.potionAt,0);
+ tick(b,[a],500);assert.ok(e.hp<before);assert.ok(p.channel);
+ act(b,a,p,Action.Dodge);assert.equal(p.channel,undefined);assert.ok(a.position.dodge.ticks>0);
+ const full=setup(kit('greatsword'));for(const e of full.b.enemies)place(e,100,100);
+ act(full.b,full.a,full.p,Action.Secondary);tick(full.b,[full.a],4999);assert.ok(full.p.channel);tick(full.b,[full.a],1);assert.equal(full.p.channel,undefined);
+});
+test('staff explosive projectile travels slowly and detonates on impact for area damage without slow status',()=>{
+ const {b,p,a}=setup({...kit('staff'),mainElement:'frost'});
+ for(const e of b.enemies)place(e,100,100);
+ const [e,other]=b.enemies;place(e,810,460);place(other,810,505);
+ e.hp=e.maxHp=500;other.hp=other.maxHp=500;
+ act(b,a,p,Action.Primary);assert.equal(b.projectiles[0].speed,280);assert.equal(e.hp,500);
+ tick(b,[a],350);assert.ok(e.hp<500&&other.hp<500);assert.equal(e.slowUntil,0);assert.ok(b.events.some(e=>e.kind==='burst'&&e.element==='frost'));
+});
+test('crossbow fires five successive bolts, not a simultaneous spread',()=>{
+ const {b,p,a}=setup({...kit('crossbow'),mainHand:'buckler',offHand:'crossbow'});
+ for(const e of b.enemies)place(e,100,100);
+ act(b,a,p,Action.Secondary);assert.equal(b.projectiles.length,1);
+ for(let i=2;i<=5;i++){tick(b,[a],120);assert.equal(b.projectiles.length,i);}
+ assert.equal(p.volley,undefined);assert.ok(b.projectiles.every(p=>p.angle===0));
+});
+test('dual bucklers have shared cooldown and dual shields do not stack',()=>{
+ const {b,p,a}=setup({...kit(),mainHand:'buckler',offHand:'buckler'});
+ act(b,a,p,Action.Primary);assert.equal(p.ready[0],p.ready[1]);tick(b,[a],250);
+ act(b,a,p,Action.Secondary);assert.equal(p.parryUntil,0);
+ assert.equal(shieldBlock({...kit(),mainHand:'shield',offHand:'shield'}),.4);
 });

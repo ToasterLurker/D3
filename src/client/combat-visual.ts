@@ -4,7 +4,7 @@ import type { InputFrame } from '../shared/protocol.ts';
 import type { PlayerState } from '../shared/simulation.ts';
 import { abilities, abilityCooldown, SLOT_KEYS, slotTriggered, shieldBlock, twoHanded, resourceName, DEFAULT_LOADOUT, PARRY_WINDOW } from '../shared/combat-data.ts';
 import type { Loadout, Damage, Weapon } from '../shared/combat-data.ts';
-import { telegraphStage } from '../shared/combat.ts';
+import { telegraphStage, beamRange } from '../shared/combat.ts';
 import type { CombatView, CombatEvent, Area, Enemy, Combatant } from '../shared/combat.ts';
 
 const color:Record<Damage,number>={physical:0xf3e7cb,fire:0xf89b4e,frost:0x85daff,lightning:0xf5d96d,poison:0xa9df67,arcane:0xc496fa};
@@ -96,14 +96,14 @@ export class CombatVisual{
  predict(f:InputFrame,state:PlayerState){
   const p=this.player;if(!p||p.hp<=0){this.predictedActions=f.actions;return;}
   const pressed=f.actions&~this.predictedActions;this.predictedActions=f.actions;
-  if(state.blocking||p.reloadUntil>this.time)return;
+  if(state.blocking||p.reloadUntil>this.time||p.channel)return;
   const slots=abilities(p.loadout),now=performance.now();
   for(const i of [1,2,3,4,5,0]){
    const a=slots[i];
-   if(a.kind==='block'||a.kind==='none'||!slotTriggered(a,i,f.actions,pressed))continue;
+   if(a.kind==='block'||a.kind==='none'||a.kind==='laser'||a.kind==='whirlwind'||!slotTriggered(a,i,f.actions,pressed))continue;
    if(this.predictedReady[i]>now||p.ready[i]>this.time+70||p.resource<a.cost)continue;
    this.predictedReady[i]=now+abilityCooldown(p.loadout,a,i);this.predictedKeys.set(f.sequence,now);
-   const angle=state.angle,kind=a.kind==='sweep'?'swing':a.kind==='shot'||a.kind==='reloadShot'?'shot':a.kind;
+   const angle=state.angle,kind=a.kind==='sweep'?'swing':a.kind==='shot'||a.kind==='reloadShot'||a.kind==='explosive'||a.kind==='rapid'?'shot':a.kind;
    let x=state.x,y=state.y,range=a.range;
    if(kind==='burst'){const d=Math.min(a.range,Math.hypot(f.aimX-x,f.aimY-y));x+=Math.cos(angle)*d;y+=Math.sin(angle)*d;range=a.radius??65;}
    this.addFx({id:-1,t:this.time,kind,x,y,angle,range,width:a.halfAngle??a.radius??0,element:a.element,actor:this.self,slot:i,sequence:f.sequence,shape:kind==='swing'?'cone':kind==='line'?'line':kind==='burst'?'circle':undefined});
@@ -117,10 +117,13 @@ export class CombatVisual{
   let a=angle,extension=0;
   if(pose&&v<1&&(twoHanded(equipped.mainHand)||pose.event.slot===hand)){const e=pose.event;if(e.kind==='swing'){const w=e.width&&e.width>=Math.PI?Math.PI:1.4;a=(e.angle??angle)-w+v*2*w;extension=Math.sin(v*Math.PI)*6;}else extension=Math.sin(v*Math.PI)*-8;}
   const c=Math.cos(a),s=Math.sin(a),side={x:-s,y:c},bx=x+c*(14+extension)+side.x*(hand===0?12:-12),by=y+s*(14+extension)+side.y*(hand===0?12:-12);
-  if(weapon==='sword'){
-   g.fillStyle(0x3f4e4b,1).fillCircle(bx,by,4);g.lineStyle(5,0xe8e9d5,1).lineBetween(bx,by,bx+c*29,by+s*29);
+  if(weapon==='sword'||weapon==='greatsword'){
+   const length=weapon==='greatsword'?46:29;
+   g.fillStyle(0x3f4e4b,1).fillCircle(bx,by,4);g.lineStyle(5,0xe8e9d5,1).lineBetween(bx,by,bx+c*length,by+s*length);
    g.lineStyle(3,0xb99d66,1).lineBetween(bx+side.x*7,by+side.y*7,bx-side.x*7,by-side.y*7);
-   g.fillStyle(0xf8f9e9,1).fillPoints([{x:bx+c*31,y:by+s*31},{x:bx+c*25+side.x*3,y:by+s*25+side.y*3},{x:bx+c*25-side.x*3,y:by+s*25-side.y*3}],true);
+   g.fillStyle(0xf8f9e9,1).fillPoints([{x:bx+c*(length+2),y:by+s*(length+2)},{x:bx+c*(length-4)+side.x*3,y:by+s*(length-4)+side.y*3},{x:bx+c*(length-4)-side.x*3,y:by+s*(length-4)-side.y*3}],true);
+  }else if(weapon==='crossbow'){
+   g.lineStyle(5,0xb49d83,1).lineBetween(bx-c*5,by-s*5,bx+c*23,by+s*23);g.lineStyle(3,0xdcb477,1).lineBetween(bx+c*13+side.x*12,by+s*13+side.y*12,bx+c*13-side.x*12,by+s*13-side.y*12);g.lineStyle(2,0xf5e5b8,1).lineBetween(bx,by,bx+c*24,by+s*24);
   }else if(weapon==='bow'){
    const px=x+c*(27+extension),py=y+s*(27+extension),ends=[{x:px-c*9+side.x*16,y:py-s*9+side.y*16},{x:px+c*7,y:py+s*7},{x:px-c*9-side.x*16,y:py-s*9-side.y*16}];
    g.lineStyle(4,0xdcb477,1).strokePoints(ends);g.lineStyle(1,0xe8e4cc,1).lineBetween(ends[0].x,ends[0].y,ends[2].x,ends[2].y);
@@ -133,14 +136,26 @@ export class CombatVisual{
   }else{
    const length=weapon==='wand'?14:27;
    g.lineStyle(5,0xb49d83,1).lineBetween(bx-c*5,by-s*5,bx+c*(length-4),by+s*(length-4));
-   g.fillStyle(0x9d72d6,.25).fillCircle(bx+c*length,by+s*length,12+Math.sin(v*Math.PI)*6);
-   g.fillStyle(0xd1adfa,1).fillPoints(polygon(bx+c*length,by+s*length,8,4,a),true);
+   const tint=color[(hand===0?equipped.mainElement:equipped.offElement)??'arcane'];
+   g.fillStyle(tint,.25).fillCircle(bx+c*length,by+s*length,12+Math.sin(v*Math.PI)*6);
+   g.fillStyle(tint,1).fillPoints(polygon(bx+c*length,by+s*length,8,4,a),true);
   }
   };draw(equipped.mainHand,0);if(equipped.offHand)draw(equipped.offHand,1);
  }
  drawPlayerStatus(g:Phaser.GameObjects.Graphics,id:string,x:number,y:number,dodge=false,angle=0,blocking=false){
   const p=this.view?.players.find(a=>a.id===id);if(!p)return;
   bar(g,x,y-29,39,p.hp/p.maxHp,0x78c98a);
+  if(p.channel&&p.channel.until>this.time){
+   const a=abilities(p.loadout)[p.channel.slot],tint=color[a.element];
+   if(p.channel.kind==='laser'){
+    const length=beamRange(x,y,angle,a.range),ex=x+Math.cos(angle)*length,ey=y+Math.sin(angle)*length;
+    g.lineStyle((a.radius??15)*2,tint,.32).lineBetween(x,y,ex,ey);g.lineStyle(10,tint,.95).lineBetween(x,y,ex,ey);g.lineStyle(3,0xffffff,.95).lineBetween(x,y,ex,ey);g.fillStyle(tint,.75).fillCircle(ex,ey,9);
+   }else{
+    const spin=(this.time-p.channel.start)*.012;
+    g.lineStyle(3,tint,.35).strokeCircle(x,y,a.range);
+    for(let i=0;i<2;i++){g.lineStyle(9,tint,.85);g.beginPath();g.arc(x,y,a.range,spin+i*Math.PI,spin+i*Math.PI+1.8);g.strokePath();}
+   }
+  }
   if(p.guardUntil>this.time){g.lineStyle(3,0x9bbdfc,.85).strokeCircle(x,y,24);}
   if(blocking){
    g.fillStyle(0x77b1d8,.10).fillCircle(x,y,25);
@@ -230,10 +245,10 @@ export class CombatVisual{
   hud('resource-fill').style.width=100*p.resource/p.maxResource+'%';
   hud('resource-fill').style.background=p.loadout.kit==='warrior'?'#dc8163':p.loadout.kit==='ranger'?'#e0b568':'#78a6eb';
   hud('combat-objective').textContent=v.complete?'ENCOUNTER CLEARED · Return to hub':v.bossSpawned?'BOSS · Obsidian Warden':`TEST ENCOUNTER · ${v.enemies.length} remaining`;
-  for(let i=0;i<slots.length;i++){
+  for(let i=0;i<2;i++){
    const button=hud('skill-'+i),a=slots[i],left=Math.max(0,p.ready[i]-t);
-   button.querySelector('.skill-name')!.textContent=a.name;button.querySelector('.skill-state')!.textContent=a.kind==='none'?'—':a.kind==='block'?(state.blocking?'Blocking':Math.round(shieldBlock(p.loadout)*100)+'% · Hold'):left>0?(left/1000).toFixed(1)+'s':a.cost?String(a.cost):'Ready';
-   button.classList.toggle('unready',a.kind==='none'||(a.kind!=='block'&&(state.blocking||left>0||p.resource<a.cost||p.reloadUntil>t))||p.hp<=0);
+   button.querySelector('.skill-name')!.textContent=a.name;button.querySelector('.skill-state')!.textContent=a.kind==='none'?'—':p.channel?.slot===i?'Channeling':a.kind==='block'?(state.blocking?'Blocking':Math.round(shieldBlock(p.loadout)*100)+'% · Hold'):left>0?(left/1000).toFixed(1)+'s':a.cost?String(a.cost):'Ready';
+   button.classList.toggle('unready',a.kind==='none'||(a.kind!=='block'&&(state.blocking||!!p.channel||left>0||p.resource<a.cost||p.reloadUntil>t))||p.hp<=0);
    button.style.setProperty('--skill-accent','#'+color[a.element].toString(16).padStart(6,'0'));
    button.title=SLOT_KEYS[i]+' · '+a.name+(a.cost?' · '+a.cost+' '+resourceName(p.loadout.kit):'');
   }
@@ -241,6 +256,6 @@ export class CombatVisual{
   hud('dodge-state').textContent=dodge?dodge.charges+'/'+dodge.max+(dodge.charges<dodge.max?' · '+((dodge.rechargeTicks-dodge.recharge)/60).toFixed(1)+'s':''):'—';
   hud('potion-state').textContent=p.potionAt>t?((p.potionAt-t)/1000).toFixed(1)+'s':'Ready';
   hud('reload-button').hidden=p.loadout.kit!=='ranger';hud('reload-state').textContent=p.reloadUntil>t?((p.reloadUntil-t)/1000).toFixed(1)+'s':'Reload';
-  hud('combat-status').textContent=p.hp<=0?'Downed · respawn '+Math.max(0,(5000-(t-(p.deadAt??t)))/1000).toFixed(1)+'s'+(p.revive>0?' · being revived':''):state.blocking?'Blocking · 50% movement':p.reloadUntil>t?'Reloading · abilities locked':p.poisonUntil>t?'Poisoned':v.complete?'Practice complete':p.guardUntil>t?'Guarded':'';
+  hud('combat-status').textContent=p.hp<=0?'Downed · respawn '+Math.max(0,(5000-(t-(p.deadAt??t)))/1000).toFixed(1)+'s'+(p.revive>0?' · being revived':''):state.blocking?'Blocking · 50% movement':p.channel?.kind==='laser'?'Laser · move or dodge to cancel':p.channel?.kind==='whirlwind'?'Whirlwind · dodge to cancel':p.reloadUntil>t?'Reloading · abilities locked':p.poisonUntil>t?'Poisoned':v.complete?'Practice complete':p.guardUntil>t?'Guarded':'';
  }
 }

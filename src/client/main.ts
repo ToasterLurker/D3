@@ -17,7 +17,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.2.2';
+const BUILD_VERSION = '0.2.3';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -57,8 +57,8 @@ class ArenaScene extends Phaser.Scene {
     this.debugArt = this.add.graphics().setDepth(5);
     this.combat=new CombatVisual(this);
     const keyboard = this.input.keyboard!;
-    this.keys = keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,ONE,TWO,THREE,FOUR,SPACE,Q,R,E',false) as Record<string, Phaser.Input.Keyboard.Key>;
-    const actionKeys:Record<string,number>={Digit1:Action.Ability1,Digit2:Action.Ability2,Digit3:Action.Ability3,Digit4:Action.Ability4,Space:Action.Dodge,KeyQ:Action.Potion,KeyR:Action.Reload,KeyE:Action.Interact};
+    this.keys = keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,Q,R,E',false) as Record<string, Phaser.Input.Keyboard.Key>;
+    const actionKeys:Record<string,number>={Space:Action.Dodge,KeyQ:Action.Potion,KeyR:Action.Reload,KeyE:Action.Interact};
     window.addEventListener('keydown',e=>{
       if(['INPUT','SELECT','TEXTAREA','BUTTON'].includes(document.activeElement?.tagName??'')||!actionKeys[e.code])return;
       if(net.world?.room!=='hub'){e.preventDefault();if(!e.repeat)this.actionPulse|=actionKeys[e.code];}
@@ -221,7 +221,7 @@ class ArenaScene extends Phaser.Scene {
     if(inBattle&&!editing){
       actions=this.actionPulse|this.touchActions;
       if(!p.wasTouch&&this.pointerInside)actions|=(p.leftButtonDown()?Action.Primary:0)|(p.rightButtonDown()?Action.Secondary:0);
-      if(down('ONE'))actions|=Action.Ability1;if(down('TWO'))actions|=Action.Ability2;if(down('THREE'))actions|=Action.Ability3;if(down('FOUR'))actions|=Action.Ability4;
+      
       if(down('SPACE'))actions|=Action.Dodge;if(down('Q'))actions|=Action.Potion;if(down('R'))actions|=Action.Reload;if(down('E'))actions|=Action.Interact;
     }
     this.actionPulse=0;
