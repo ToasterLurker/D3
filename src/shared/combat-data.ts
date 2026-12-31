@@ -13,25 +13,27 @@ export const magical=(weapon:Weapon|null)=>weapon==='wand'||weapon==='staff';
 export type OneHanded=Exclude<Weapon,'bow'|'staff'|'greatsword'>;
 export type Kit='warrior'|'ranger'|'elemental'|'arcane';
 export interface Attributes {str:number;dex:number;int:number}
-export interface Loadout {mainHand:Weapon;offHand:OneHanded|null;kit:Kit;stats:Attributes;mainElement?:Element;offElement?:Element;mainStatusChance?:number;offStatusChance?:number;defenses?:Defenses;mainControl?:ControlKind;offControl?:ControlKind}
+export interface GearHand {weapon:Weapon;damage:number;speedAttribute:Attribute;element:Damage;statusChance:number;block:number}
+export interface Loadout {gear?:{hands:[GearHand|null,GearHand|null];helmet?:boolean;armor?:boolean;amulet?:boolean};mainHand:Weapon;offHand:OneHanded|null;kit:Kit;stats:Attributes;mainElement?:Element;offElement?:Element;mainStatusChance?:number;offStatusChance?:number;defenses?:Defenses;mainControl?:ControlKind;offControl?:ControlKind}
 export const DEFAULT_LOADOUT:Loadout={mainHand:'sword',offHand:'sword',kit:'warrior',stats:{str:10,dex:10,int:10}};
 export const ONE_HANDED:OneHanded[]=['sword','wand','crossbow','buckler','shield'];
 export const WEAPONS:Weapon[]=[...ONE_HANDED,'greatsword','bow','staff'];
 export const twoHanded=(weapon:Weapon)=>weapon==='bow'||weapon==='staff'||weapon==='greatsword';
-export const blockMask=(l:Loadout)=>(l.mainHand==='shield'?Action.Primary:0)|(l.offHand==='shield'?Action.Secondary:0);
+export const blockMask=(l:Loadout)=>l.gear?((l.gear.hands[0]?.weapon==='shield'?Action.Primary:0)|(l.gear.hands[1]?.weapon==='shield'?Action.Secondary:0)):(l.mainHand==='shield'?Action.Primary:0)|(l.offHand==='shield'?Action.Secondary:0);
 // Sandbox item stat; future item instances will supply their own percentage.
 export const SHIELD_BLOCK=.40;
-export const shieldBlock=(l:Loadout)=>blockMask(l)?SHIELD_BLOCK:0;
+export const shieldBlock=(l:Loadout)=>l.gear?Math.max(...l.gear.hands.map(h=>h?.weapon==='shield'?h.block:0)):blockMask(l)?SHIELD_BLOCK:0;
 export const KITS:Kit[]=['warrior','ranger','elemental','arcane'];
 export const GRADE:Record<Grade,number>={S:.75,A:.50,B:.35,C:.20,D:.15,F:.10};
-export function validLoadout(value:unknown):value is Loadout{
+export function validLoadout(value:unknown,allowGear=false):value is Loadout{
   if(!value||typeof value!=='object')return false;
   const v=value as Loadout;
-  return WEAPONS.includes(v.mainHand)&&(twoHanded(v.mainHand)?v.offHand===null:v.offHand===null||ONE_HANDED.includes(v.offHand))&&(v.mainElement===undefined||ELEMENTS.includes(v.mainElement))&&(v.offElement===undefined||ELEMENTS.includes(v.offElement))&&[v.mainStatusChance,v.offStatusChance].every(n=>n===undefined||(Number.isFinite(n)&&n>=0&&n<=1))&&(v.defenses===undefined||validDefenses(v.defenses))&&[v.mainControl,v.offControl].every(k=>k===undefined||CONTROL_KINDS.includes(k))&&KITS.includes(v.kit)&&!!v.stats&&(['str','dex','int'] as const).every(k=>Number.isInteger(v.stats[k])&&v.stats[k]>=0&&v.stats[k]<=50);
+  if(v.gear!==undefined&&(!allowGear||!v.gear||!Array.isArray(v.gear.hands)||v.gear.hands.length!==2||!v.gear.hands.every(h=>h===null||(!!h&&WEAPONS.includes(h.weapon)&&Number.isFinite(h.damage)&&h.damage>=0&&['str','dex','int'].includes(h.speedAttribute)&&['physical',...ELEMENTS].includes(h.element)&&h.statusChance>=0&&h.statusChance<=1&&h.block>=0&&h.block<1))))return false;
+  return WEAPONS.includes(v.mainHand)&&(twoHanded(v.mainHand)?v.offHand===null:v.offHand===null||ONE_HANDED.includes(v.offHand))&&(v.mainElement===undefined||ELEMENTS.includes(v.mainElement))&&(v.offElement===undefined||ELEMENTS.includes(v.offElement))&&[v.mainStatusChance,v.offStatusChance].every(n=>n===undefined||(Number.isFinite(n)&&n>=0&&n<=1))&&(v.defenses===undefined||validDefenses(v.defenses))&&[v.mainControl,v.offControl].every(k=>k===undefined||CONTROL_KINDS.includes(k))&&KITS.includes(v.kit)&&!!v.stats&&(['str','dex','int'] as const).every(k=>Number.isInteger(v.stats[k])&&v.stats[k]>=0&&v.stats[k]<=(v.gear?10000:50));
 }
 // Preserve existing guests and checkpointed loadouts from v0.2.1.
 export function normalizeLoadout(value:unknown):Loadout{
- if(validLoadout(value))return value;
+ if(validLoadout(value,true))return value;
  if(value&&typeof value==='object'&&'weapon' in value){
   const old=value as {weapon:Weapon;kit:Kit;stats:Attributes};
   const candidate={mainHand:old.weapon,offHand:old.weapon==='sword'?'sword':null,kit:old.kit,stats:old.stats};
@@ -53,7 +55,7 @@ export const PARRY_WINDOW=200;
 export const POTION_COOLDOWN=30000;
 export const POTION_FRACTION=.30;
 export type AttackKind='sweep'|'shot'|'burst'|'line'|'parry'|'guard'|'reloadShot'|'block'|'none'|'explosive'|'laser'|'whirlwind'|'rapid';
-export interface Ability {name:string;kind:AttackKind;base:number;grade:Grade;stat:Attribute;element:Damage;cd:number;cost:number;range:number;radius?:number;halfAngle?:number;count?:number;speed?:number;slow?:boolean;poison?:boolean;refill?:number;duration?:number;interval?:number;statusChance?:number;control?:ControlEffect}
+export interface Ability {finalDamage?:number;name:string;kind:AttackKind;base:number;grade:Grade;stat:Attribute;element:Damage;cd:number;cost:number;range:number;radius?:number;halfAngle?:number;count?:number;speed?:number;slow?:boolean;poison?:boolean;refill?:number;duration?:number;interval?:number;statusChance?:number;control?:ControlEffect}
 const spec=(name:string,kind:AttackKind,base:number,stat:Attribute,element:Damage,cd:number,cost:number,range:number,more:Partial<Ability>={}):Ability=>({name,kind,base,grade:'A',stat,element,cd,cost,range,...more});
 const parry=spec('Parry','parry',0,'str','physical',2200,0,0);
 const block=spec('Block','block',0,'str','physical',0,0,0);
@@ -75,10 +77,12 @@ export const KIT_ABILITIES:Record<Kit,[Ability,Ability,Ability,Ability]>={
 export const SLOT_ACTIONS=[Action.Primary,Action.Secondary,Action.Ability1,Action.Ability2,Action.Ability3,Action.Ability4];
 export const SLOT_KEYS=['LMB','RMB','1','2','3','4'];
 export function abilities(l:Loadout){
+ if(l.gear){const hands=l.gear.hands.map((h,i)=>h?{...WEAPON_ABILITIES[h.weapon][i],stat:h.speedAttribute,element:h.element,finalDamage:h.damage,statusChance:h.statusChance}:none);return [...hands,...KIT_ABILITIES[l.kit]];}
  const main=WEAPON_ABILITIES[l.mainHand];
  const element=(weapon:Weapon|null,a:Ability,e?:Element,chance?:number,control?:ControlKind)=>({...a,element:magical(weapon)?e??'arcane':a.element,statusChance:chance??a.statusChance??0,control:control&&a.base>0?{kind:control,chance:1}:a.control});
  return [element(l.mainHand,main[0],l.mainElement,l.mainStatusChance,l.mainControl),twoHanded(l.mainHand)?element(l.mainHand,main[1],l.mainElement,l.mainStatusChance,l.mainControl):l.offHand?element(l.offHand,WEAPON_ABILITIES[l.offHand][1],l.offElement,l.offStatusChance,l.offControl):none,...KIT_ABILITIES[l.kit]];
 }
+export function abilityDamage(a:Ability,stats:Attributes){return a.finalDamage??statDamage(a.base,a.grade,stats[a.stat]);}
 export function slotTriggered(a:Ability,slot:number,actions:number,pressed:number){
  return a.kind!=='block'&&a.kind!=='none'&&!!((slot===0&&a.kind!=='parry'?actions:pressed)&SLOT_ACTIONS[slot]);
 }

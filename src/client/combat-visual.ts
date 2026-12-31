@@ -1,3 +1,4 @@
+import { audio } from './audio.ts';
 import { RIFT_BALANCE } from '../shared/rift-run.ts';
 import { riftGeometry, environmentName } from '../shared/rift.ts';
 import Phaser from 'phaser';
@@ -78,7 +79,7 @@ export class CombatVisual{
    this.enemies.set(e.id,{x:e.x,y:e.y,label});
   }
   for(const event of v.events)if(event.id>this.seen){
-   this.seen=Math.max(this.seen,event.id);
+   this.seen=Math.max(this.seen,event.id);if(v.time-event.t<450)audio.event(event,self);
    if(event.kind==='teleport'&&event.actor&&event.targetX!==undefined&&event.targetY!==undefined){const enemy=this.enemies.get(event.actor);if(enemy){enemy.x=event.targetX;enemy.y=event.targetY;}}
    if(event.kind==='parry'&&event.actor){
     const current=this.parries.get(event.actor);
@@ -124,6 +125,9 @@ export class CombatVisual{
  }
  drawWeapon(g:Phaser.GameObjects.Graphics,id:string,x:number,y:number,angle:number,loadout:Loadout=DEFAULT_LOADOUT){
   const equipped=this.view?.players.find(p=>p.id===id)?.loadout??loadout;
+  if(equipped.gear?.armor)g.lineStyle(4,0x84949b,.95).strokeCircle(x,y,13);
+  if(equipped.gear?.helmet)g.fillStyle(0xb3c5cb,.95).fillPoints(polygon(x+Math.cos(angle)*6,y+Math.sin(angle)*6,8,5,angle),true);
+  if(equipped.gear?.amulet)g.fillStyle(0xf0cc7b,.95).fillCircle(x-Math.cos(angle)*9,y-Math.sin(angle)*9,2);
   const pose=this.poses.get(id),v=pose?Math.min(1,(performance.now()-pose.born)/260):1;
   const draw=(weapon:Weapon,hand:number)=>{
   let a=angle,extension=0;
@@ -148,11 +152,11 @@ export class CombatVisual{
   }else{
    const length=weapon==='wand'?14:27;
    g.lineStyle(5,0xb49d83,1).lineBetween(bx-c*5,by-s*5,bx+c*(length-4),by+s*(length-4));
-   const tint=color[(hand===0?equipped.mainElement:equipped.offElement)??'arcane'];
+   const tint=color[equipped.gear?.hands[hand]?.element??(hand===0?equipped.mainElement:equipped.offElement)??'arcane'];
    g.fillStyle(tint,.25).fillCircle(bx+c*length,by+s*length,12+Math.sin(v*Math.PI)*6);
    g.fillStyle(tint,1).fillPoints(polygon(bx+c*length,by+s*length,8,4,a),true);
   }
-  };draw(equipped.mainHand,0);if(equipped.offHand)draw(equipped.offHand,1);
+  };if(!equipped.gear||equipped.gear.hands[0])draw(equipped.mainHand,0);if(equipped.offHand)draw(equipped.offHand,1);
  }
  drawPlayerStatus(g:Phaser.GameObjects.Graphics,id:string,x:number,y:number,dodge=false,angle=0,blocking=false){
   const p=this.view?.players.find(a=>a.id===id);if(!p)return;
@@ -202,6 +206,10 @@ export class CombatVisual{
  render(delta:number,state:PlayerState){
   const g=this.art.clear(),tg=this.telegraphs.clear(),eg=this.effects.clear(),v=this.view;if(!v)return;
   const now=performance.now(),time=this.time;
+  const lootColors={common:0xd9e4dd,uncommon:0x8bd691,rare:0x86b9ff,epic:0xc9a6ff,legendary:0xffbc71};
+  const piles=new Map<string,number>();
+  for(const d of v.loot??[]){const k=d.x+':'+d.y,i=piles.get(k)??0;piles.set(k,i+1);const x=d.x+Math.cos(i*2.4)*Math.min(18,i*9),y=d.y+Math.sin(i*2.4)*Math.min(18,i*9),t=d.item.kind==='gem'?0xf5d98f:lootColors[d.item.rarity];g.fillStyle(t,.12).fillCircle(x,y,17);g.lineStyle(2,t,.95).strokeCircle(x,y,9);g.fillStyle(t,.92).fillPoints(polygon(x,y,6,4,Math.PI/4),true);g.lineStyle(1,t,.7).lineBetween(x,y-10,x,y-27);}
+
   if(v.run?.portal){const {x,y}=v.run.portal,r=30+Math.sin(now/220)*4;g.fillStyle(0x72d8ac,.15).fillCircle(x,y,r+16);g.lineStyle(4,0x8ce1b9,.95).strokeCircle(x,y,r);g.lineStyle(2,0xd3ffe7,.65).strokeCircle(x,y,r-10);for(let j=0;j<6;j++){const a=now/480+j*Math.PI/3;g.fillStyle(0xb2f6d3,.9).fillCircle(x+Math.cos(a)*r,y+Math.sin(a)*r,3);}}
   for(const a of v.hazards??[]){const ps=points(a,telegraphStage(a,time).growth);tg.fillStyle(0x781c26,.68).fillPoints(ps,true);tg.lineStyle(3,0xe54d59,.95).strokePoints(ps,true);}
   for(const e of v.enemies){

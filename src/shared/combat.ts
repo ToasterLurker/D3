@@ -1,3 +1,4 @@
+import type { LootState, LootDrop } from './loot.ts';
 import { ARENA } from './arena.ts';
 import type { ArenaGeometry } from './arena.ts';
 import { generateRift, riftGeometry, seededRandom, RIFT_RULES } from './rift.ts';
@@ -8,7 +9,7 @@ import { canOccupy, combatPosition, createPlayer } from './simulation.ts';
 import type { PlayerState } from './simulation.ts';
 import { Action } from './protocol.ts';
 import type { InputFrame } from './protocol.ts';
-import { abilities, abilityCooldown, statDamage, maxHealth, maxResource, POTION_COOLDOWN, POTION_FRACTION, PARRY_WINDOW, DODGE_TICKS, slotTriggered, normalizeLoadout, shieldBlock, blockMask } from './combat-data.ts';
+import { abilities, abilityCooldown, abilityDamage, maxHealth, maxResource, POTION_COOLDOWN, POTION_FRACTION, PARRY_WINDOW, DODGE_TICKS, slotTriggered, normalizeLoadout, shieldBlock, blockMask } from './combat-data.ts';
 import type { Loadout, Ability, Damage } from './combat-data.ts';
 import { STATUS_FOR, STATUS_ELEMENT, applyStatus, tickStatuses, movementFactor, attackFactor, damageFactor, conduitRadius, CONDUIT_DAMAGE } from './status.ts';
 import type { StatusState } from './status.ts';
@@ -28,14 +29,14 @@ export interface Telegraph extends Area {start:number;growEnd:number;hitAt:numbe
 export interface Enemy extends EnemyTraits {engaged?:boolean;statuses?:StatusState;id:string;kind:EnemyKind;eliteNextAt?:number;barrierUntil?:number;frenzy?:number;lastEngaged?:number;phase?:{x:number;y:number;start:number;hitAt:number};x:number;y:number;hp:number;maxHp:number;radius:number;angle:number;nextAt:number;stunUntil:number;rootUntil?:number;staggerImmuneUntil?:number;slowUntil:number;poisonUntil:number;poisonNext:number;attack:Telegraph|null;waypoint?:{x:number;y:number};pathAt:number;turn:number}
 export interface Channel {kind:'laser'|'whirlwind';slot:number;start:number;until:number;next:number}
 export interface Volley {slot:number;remaining:number;next:number}
-export interface Combatant {stunUntil?:number;rootUntil?:number;statuses?:StatusState;channel?:Channel;volley?:Volley;id:string;loadout:Loadout;hp:number;maxHp:number;resource:number;maxResource:number;ready:number[];parryUntil:number;blocking?:boolean;lastParryableHitAt?:number;guardUntil:number;dodgeUntil:number;potionAt:number;reloadUntil:number;lastCombat:number;poisonUntil:number;poisonNext:number;deadAt:number|null;interact:boolean;interactAt:number;revive:number;actions:number}
+export interface Combatant {deaths?:number;stunUntil?:number;rootUntil?:number;statuses?:StatusState;channel?:Channel;volley?:Volley;id:string;loadout:Loadout;hp:number;maxHp:number;resource:number;maxResource:number;ready:number[];parryUntil:number;blocking?:boolean;lastParryableHitAt?:number;guardUntil:number;dodgeUntil:number;potionAt:number;reloadUntil:number;lastCombat:number;poisonUntil:number;poisonNext:number;deadAt:number|null;interact:boolean;interactAt:number;revive:number;actions:number}
 export interface Projectile {id:number;x:number;y:number;angle:number;speed:number;remaining:number;damage:number;element:Damage;owner:string;radius:number;slow:boolean;poison:boolean;blastRadius?:number;hostile?:boolean;statusChance?:number;control?:ControlEffect}
 export type EffectKind='control'|'summon'|'teleport'|'barrier'|'immune'|'chain'|'swing'|'shot'|'burst'|'line'|'guard'|'parry'|'parried'|'blocked'|'parryFailed'|'dodge'|'hit'|'heal'|'enemyHit'|'death'|'evade'|'reload'|'revive';
 export interface CombatEvent {id:number;t:number;kind:EffectKind;x:number;y:number;angle?:number;range?:number;width?:number;shape?:Shape;element?:Damage;actor?:string;target?:string;amount?:number;slot?:number;sequence?:number;parryFailure?:'early'|'late'|'missed';targetX?:number;targetY?:number;controlKind?:ControlKind}
 export interface EliteHazard extends Telegraph {sourceId:string}
-export interface Battle {rift?:RiftDescriptor;run?:RiftRun;hazards?:EliteHazard[];time:number;enemies:Enemy[];players:Record<string,Combatant>;projectiles:Projectile[];events:CombatEvent[];nextId:number;bossSpawned:boolean;complete:boolean;scale:number;seed:number}
+export interface Battle {loot?:LootState;rift?:RiftDescriptor;run?:RiftRun;hazards?:EliteHazard[];time:number;enemies:Enemy[];players:Record<string,Combatant>;projectiles:Projectile[];events:CombatEvent[];nextId:number;bossSpawned:boolean;complete:boolean;scale:number;seed:number}
 export interface Actor {id:string;position:PlayerState}
-export interface CombatView {rift?:RiftDescriptor;run?:RiftRun;hazards?:EliteHazard[];type:'combat';room:string;time:number;enemies:Enemy[];players:Combatant[];projectiles:Projectile[];events:CombatEvent[];bossSpawned:boolean;complete:boolean}
+export interface CombatView {loot?:LootDrop[];rift?:RiftDescriptor;run?:RiftRun;hazards?:EliteHazard[];type:'combat';room:string;time:number;enemies:Enemy[];players:Combatant[];projectiles:Projectile[];events:CombatEvent[];bossSpawned:boolean;complete:boolean}
 const ENEMIES:Record<EnemyKind,{hp:number;radius:number;speed:number;range:number;damage:number;wait:number}>={
  swarmer:{hp:50,radius:13,speed:128,range:44,damage:9,wait:750},
  archer:{hp:60,radius:16,speed:82,range:260,damage:13,wait:1600},
@@ -299,7 +300,7 @@ function hurtPlayer(b:Battle,a:Actor,p:Combatant,n:number,attacker?:Enemy,parrya
  if(status&&!statusImmune(p.loadout.defenses,'poison')){p.poisonUntil=b.time+3000;p.poisonNext=b.time+600;}
  if(p.hp>0&&chance>0&&random(b)<chance){if(statusImmune(p.loadout.defenses,element))emit(b,{kind:'immune',...loc,target:a.id,element});else {applyStatus(p.statuses??={},STATUS_FOR[element],b.time,n,attacker?.id??'');a.position.moveFactor=movementFactor(p.statuses,b.time);}}
  emit(b,{kind:'hit',...loc,amount:damage,target:a.id,element});
- if(p.hp===0){if(b.run?.deadline!==undefined){b.run.deadline-=RIFT_BALANCE.deathPenaltyMs;b.run.remainingMs=Math.max(0,(b.run.remainingMs??0)-RIFT_BALANCE.deathPenaltyMs);}p.stunUntil=0;p.rootUntil=0;a.position.stunned=false;a.position.rooted=false;p.statuses=undefined;a.position.moveFactor=1;p.channel=undefined;p.volley=undefined;p.deadAt=b.time;p.revive=0;p.blocking=false;a.position.blocking=false;a.position.downed=true;if(a.position.dodge)a.position.dodge.ticks=0;emit(b,{kind:'death',...loc,target:a.id});}
+ if(p.hp===0){p.deaths=(p.deaths??0)+1;if(b.run?.deadline!==undefined){b.run.deadline-=RIFT_BALANCE.deathPenaltyMs;b.run.remainingMs=Math.max(0,(b.run.remainingMs??0)-RIFT_BALANCE.deathPenaltyMs);}p.stunUntil=0;p.rootUntil=0;a.position.stunned=false;a.position.rooted=false;p.statuses=undefined;a.position.moveFactor=1;p.channel=undefined;p.volley=undefined;p.deadAt=b.time;p.revive=0;p.blocking=false;a.position.blocking=false;a.position.downed=true;if(a.position.dodge)a.position.dodge.ticks=0;emit(b,{kind:'death',...loc,target:a.id});}
  return true;
 }
 // Reserve all direct targets before chaining so area attacks never double-hit them.
@@ -528,11 +529,11 @@ function fireProjectile(b:Battle,actor:Actor,p:Combatant,a:Ability,angle:number)
  if(b.projectiles.filter(p=>!p.hostile).length>=100)return;
  const {x,y}=actor.position;
  if(b.rift&&!battleClear(b,actor.position,{x:x+Math.cos(angle)*21,y:y+Math.sin(angle)*21},4))return;
- b.projectiles.push({id:b.nextId++,x:x+Math.cos(angle)*21,y:y+Math.sin(angle)*21,angle,speed:a.speed??600,remaining:a.range,damage:statDamage(a.base,a.grade,p.loadout.stats[a.stat]),element:a.element,owner:p.id,radius:a.kind==='explosive'?10:a.element==='physical'?4:8,slow:!!a.slow,poison:!!a.poison,blastRadius:a.kind==='explosive'?a.radius:undefined,statusChance:a.statusChance,control:a.control});
+ b.projectiles.push({id:b.nextId++,x:x+Math.cos(angle)*21,y:y+Math.sin(angle)*21,angle,speed:a.speed??600,remaining:a.range,damage:abilityDamage(a,p.loadout.stats),element:a.element,owner:p.id,radius:a.kind==='explosive'?10:a.element==='physical'?4:8,slow:!!a.slow,poison:!!a.poison,blastRadius:a.kind==='explosive'?a.radius:undefined,statusChance:a.statusChance,control:a.control});
 }
 function channelHit(b:Battle,actor:Actor,p:Combatant,a:Ability,actors:Actor[]){
  const {x,y,angle}=actor.position,laser=a.kind==='laser',area:Area={shape:laser?'line':'circle',x,y,angle,range:laser?beamRange(x,y,angle,a.range,terrain(b)):a.range,width:a.radius??0};
- const damage=statDamage(a.base,a.grade,p.loadout.stats[a.stat]);
+ const damage=abilityDamage(a,p.loadout.stats);
  enemyHits(b,b.enemies.filter(e=>e.hp>0&&areaContains(area,e,e.radius)&&battleClear(b,actor.position,e)),damage,p.id,a.element,a.statusChance,false,false,a.control,actor.position,actors);
  p.lastCombat=b.time;
 }
@@ -543,7 +544,7 @@ function attack(b:Battle,actor:Actor,p:Combatant,a:Ability,slot:number,frame:Inp
  p.ready[slot]=b.time+Math.round(abilityCooldown(p.loadout,a,slot)/(a.kind==='parry'?1:attackFactor(p.statuses,b.time)));p.resource-=a.cost;p.interact=false;
  if(slot<2&&p.loadout.kit==='warrior')p.resource=Math.min(p.maxResource,p.resource+3);
  if(a.refill)p.resource=Math.min(p.maxResource,p.resource+a.refill);
- const {x,y,angle}=actor.position,damage=statDamage(a.base,a.grade,p.loadout.stats[a.stat]);
+ const {x,y,angle}=actor.position,damage=abilityDamage(a,p.loadout.stats);
  const event={actor:actor.id,x,y,angle,range:a.range,width:a.halfAngle??a.radius??0,element:a.element,slot,sequence:frame.sequence};
  if(a.kind==='parry'){for(let i=0;i<2;i++)if(abilities(p.loadout)[i].kind==='parry')p.ready[i]=Math.max(p.ready[i],p.ready[slot]);p.parryUntil=b.time+PARRY_WINDOW;emit(b,{...event,kind:'parry'});return true;}
  if(a.kind==='guard'){p.guardUntil=b.time+3000;emit(b,{...event,kind:'guard'});return true;}

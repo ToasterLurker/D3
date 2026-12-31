@@ -1,3 +1,4 @@
+import { LOOT_RULES } from '../shared/loot.ts';
 import { RIFT_BALANCE } from '../shared/rift-run.ts';
 import Phaser from 'phaser';
 import './style.css';
@@ -21,7 +22,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.4.0';
+const BUILD_VERSION = '0.4.1';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -68,6 +69,7 @@ class ArenaScene extends Phaser.Scene {
     this.keys = keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,Q,R,E',false) as Record<string, Phaser.Input.Keyboard.Key>;
     const actionKeys:Record<string,number>={Space:Action.Dodge,KeyQ:Action.Potion,KeyR:Action.Reload,KeyE:Action.Interact};
     window.addEventListener('keydown',e=>{
+      if(e.code==='KeyI'&&!e.repeat&&!['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName??'')){e.preventDefault();net.inventoryPanel.toggle();return;}
       if(['INPUT','SELECT','TEXTAREA','BUTTON'].includes(document.activeElement?.tagName??'')||!actionKeys[e.code])return;
       if(net.world?.room!=='hub'){e.preventDefault();if(!e.repeat)this.actionPulse|=actionKeys[e.code];}
     });
@@ -253,7 +255,10 @@ class ArenaScene extends Phaser.Scene {
       if(down('SPACE'))actions|=Action.Dodge;if(down('Q'))actions|=Action.Potion;if(down('R'))actions|=Action.Reload;if(down('E'))actions|=Action.Interact;
     }
     const portal=this.combat.view?.run?.portal,interact=!!(actions&Action.Interact);
-    if(portal&&interact&&!this.portalPressed&&Math.hypot(portal.x-this.state.x,portal.y-this.state.y)<=RIFT_BALANCE.portalRadius-12){net.flushIfDue();net.command('portal');}
+    const loot=(this.combat.view?.loot??[]).filter(d=>Math.hypot(d.x-this.state.x,d.y-this.state.y)<=LOOT_RULES.pickupRadius).sort((a,b)=>Math.hypot(a.x-this.state.x,a.y-this.state.y)-Math.hypot(b.x-this.state.x,b.y-this.state.y))[0];
+    const pickup=$('loot-pickup') as HTMLButtonElement;pickup.hidden=!loot||!!this.state.downed;pickup.textContent=loot?'Pick up '+loot.item.name+' · E':'';pickup.onclick=()=>{if(loot)net.command('pickup',{id:loot.id});};
+    if(loot&&interact&&!this.portalPressed&&!this.state.downed)net.command('pickup',{id:loot.id});
+    if(!loot&&portal&&interact&&!this.portalPressed&&Math.hypot(portal.x-this.state.x,portal.y-this.state.y)<=RIFT_BALANCE.portalRadius-12){net.flushIfDue();net.command('portal');}
     this.portalPressed=interact;
     this.actionPulse=0;
     return {version:PROTOCOL_VERSION,sequence:this.seq++,moveX:mx,moveY:my,aimX:this.aim.x,aimY:this.aim.y,actions};

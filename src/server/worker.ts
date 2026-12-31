@@ -1,3 +1,8 @@
+import { newInventory, gearLoadout, addItem, moveItem, equipItem, unequipItem, arrange, purchaseTab, sell, salvage, repair, applyDeathWear, socketGem, unsocketGem, combineGems, shopOffers, buy, refreshShop, SLOTS } from '../shared/inventory.ts';
+import type { Inventory } from '../shared/inventory.ts';
+import { newLootState, collectLoot, LOOT_RULES } from '../shared/loot.ts';
+import { segmentClear } from '../shared/combat.ts';
+import { maxHealth, maxResource } from '../shared/combat-data.ts';
 import { DEFAULT_RIFT_OPTIONS, initialUnlocks, validRiftOptions, canOpenRift, unlockNext } from '../shared/rift-run.ts';
 import type { RiftUnlocks } from '../shared/rift-run.ts';
 import { ARENA } from '../shared/arena.ts';
@@ -27,7 +32,7 @@ export default {
   async fetch(req:Request,env:Env):Promise<Response>{
     const url=new URL(req.url);
     if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);
-    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:4,version:'0.4.0'});
+    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:4,version:'0.4.1'});
     if(!((url.pathname==='/api/session'&&req.method==='POST')||(url.pathname==='/api/socket'&&req.method==='GET'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')))return json({error:'Not found'},404);
     if(req.headers.get('Origin')!==url.origin)return json({error:'Origin rejected'},403);
     return env.WORLD.get(env.WORLD.idFromName('phase-one-world')).fetch(req);
@@ -38,6 +43,10 @@ export class GameWorld extends DurableObject<Env>{
   private connected=new Map<string,Connection>();
   private profiles=new Map<string,Profile>();
   private battles=new Map<string,{battle:Battle;lastAt:number;sentAt:number;savedAt:number}>();
+  // Serialize socket commands, lifecycle callbacks and connection setup so a stale in-memory
+  // battle cannot overwrite a committed pickup/death reward.
+  private queue:Promise<unknown>=Promise.resolve();
+  private serial<T>(fn:()=>Promise<T>):Promise<T>{const result=this.queue.then(fn,fn);this.queue=result.catch(()=>{});return result;}
   private sessionRate=new Map<string,{count:number;until:number}>();
   constructor(ctx:DurableObjectState,env:Env){
     super(ctx,env);
@@ -57,6 +66,7 @@ export class GameWorld extends DurableObject<Env>{
       if(!stored&&!create)return null;
       const now=Date.now(),party=this.book.data.parties.find(p=>p.active===room);
       entry={battle:stored??newRiftBattle(roomRift(room),party?.members.length??1,party?.riftOptions??DEFAULT_RIFT_OPTIONS,now),lastAt:now,sentAt:0,savedAt:now};
+      if(!stored&&party?.gearRun)entry.battle.loot=newLootState();
       this.battles.set(room,entry);
       if(!stored)await this.ctx.storage.put('battle:'+room,entry.battle);
     }
@@ -67,7 +77,8 @@ export class GameWorld extends DurableObject<Env>{
     const entry=(await this.getBattle(c.room,true))!;
     const map=riftGeometry(entry.battle.rift);
     if(fresh||!canOccupy(c.position.x,c.position.y,ARENA.radius,map))c.position=createPlayer(map);
-    const p=addCombatant(entry.battle,c.profile.id,c.loadout??DEFAULT_LOADOUT);
+    const p=addCombatant(entry.battle,c.profile.id,entry.battle.loot?gearLoadout(await this.inventory(c.profile.id),c.loadout?.kit??DEFAULT_LOADOUT.kit):c.loadout??DEFAULT_LOADOUT);
+    if(entry.battle.loot){const l=gearLoadout(await this.inventory(c.profile.id),p.loadout.kit);p.loadout=l;p.maxHp=maxHealth(l.stats);p.hp=Math.min(p.hp,p.maxHp);p.maxResource=maxResource(l);p.resource=Math.min(p.resource,p.maxResource);}
     if(!c.position.dodge)c.position=combatPosition(c.position,p.loadout.stats.dex,blockMask(p.loadout));
     c.position.blockMask=blockMask(p.loadout);c.position.blocking=false;p.blocking=false;c.position.moveFactor=movementFactor(p.statuses,entry.battle.time);
     c.position.stunned=(p.stunUntil??0)>entry.battle.time;c.position.rooted=(p.rootUntil??0)>entry.battle.time;
@@ -76,7 +87,60 @@ export class GameWorld extends DurableObject<Env>{
     return entry;
   }
   private async unlocks(id:string):Promise<RiftUnlocks>{return await this.ctx.storage.get<RiftUnlocks>('rift-unlocks:'+id)??initialUnlocks();}
+  private async inventory(id:string){const k='inventory:'+id,existing=await this.ctx.storage.get<Inventory>(k);if(existing)return existing;const inv=newInventory(id);await this.ctx.storage.put(k,inv);return inv;}
+  private shopLevel(u:RiftUnlocks){return Math.min(25,5*Math.max(u.standard,u.challenge));}
+  private async sendInventory(c:Connection){const inv=await this.inventory(c.profile.id);this.send(c,{type:'inventory',inventory:inv,offers:shopOffers(c.profile.id,inv,this.shopLevel(await this.unlocks(c.profile.id)))});}
+  private async syncLoot(room:string){
+    const entry=this.battles.get(room);if(!entry?.battle.loot)return;
+    const b=entry.battle,event=collectLoot(b,room,this.occupants(room).map(c=>({id:c.profile.id,position:c.position})));if(!event)return;
+    const ids=new Set([...Object.keys(event.gold),...Object.keys(event.wear)]);
+    const updates=await this.ctx.storage.transaction(async txn=>{
+      const result:Record<string,Inventory>={};
+      for(const id of ids){const key='inventory:'+id,inv=await txn.get<Inventory>(key)??newInventory(id);inv.gold+=event.gold[id]??0;if(event.wear[id])applyDeathWear(inv,event.wear[id]);await txn.put(key,inv);result[id]=inv;}
+      const players={...b.players};for(const id of Object.keys(event.wear)){const p=b.players[id];if(p){const l=gearLoadout(result[id],p.loadout.kit),maxHp=maxHealth(l.stats),maxRes=maxResource(l);players[id]={...p,loadout:l,maxHp,hp:Math.min(p.hp,maxHp),maxResource:maxRes,resource:Math.min(p.resource,maxRes)};}}
+      await txn.put('battle:'+room,{...b,players,loot:event.state});return result;
+    });
+    b.loot=event.state;entry.savedAt=Date.now();
+    for(const id of ids){const c=this.connected.get(id),p=b.players[id];if(event.wear[id]&&p){p.loadout=gearLoadout(updates[id],p.loadout.kit);p.maxHp=maxHealth(p.loadout.stats);p.hp=Math.min(p.hp,p.maxHp);p.maxResource=maxResource(p.loadout);p.resource=Math.min(p.resource,p.maxResource);if(c)c.position.blockMask=blockMask(p.loadout);}
+      if(c)await this.sendInventory(c);
+    }
+  }
+  private async inventoryCommand(c:Connection,m:Record<string,unknown>){
+    const id=c.profile.id,key='inventory:'+id,action=m.action,hub=c.room===HUB;
+    if(!hub&&!(action==='move'&&m.zone==='bag'||action==='arrange'&&m.zone==='bag'))throw Error('Manage equipment and vendors in the hub.');
+    const level=this.shopLevel(await this.unlocks(id));
+    await this.ctx.storage.transaction(async txn=>{
+      const inv=await txn.get<Inventory>(key)??newInventory(id);
+      const item=typeof m.id==='string'?m.id:'',zone=m.zone==='stash'?'stash':'bag',tab=typeof m.tab==='number'?m.tab:0;
+      if(!hub&&item&&inv.items[item]?.location.zone!=='bag')throw Error('Only bag items can be moved in a rift.');
+      switch(action){
+        case 'mode':if(m.mode!=='sandbox'&&m.mode!=='equipment')throw Error('Invalid mode.');inv.mode=m.mode;break;
+        case 'move':moveItem(inv,item,zone,typeof m.x==='number'?m.x:undefined,typeof m.y==='number'?m.y:undefined,tab);break;
+        case 'equip':if(!SLOTS.includes(m.slot as typeof SLOTS[number]))throw Error('Invalid slot.');equipItem(inv,item,m.slot as typeof SLOTS[number]);break;
+        case 'unequip':unequipItem(inv,item);break;
+        case 'arrange':arrange(inv,zone,tab);break;
+        case 'tab':purchaseTab(inv);break;
+        case 'sell':sell(inv,item);break;case 'salvage':salvage(inv,item);break;case 'repair':repair(inv,item);break;
+        case 'buy':buy(inv,id,level,item);break;
+        case 'socket':if(typeof m.gem!=='string'||typeof m.index!=='number')throw Error('Invalid socket.');socketGem(inv,item,m.gem,m.index);break;
+        case 'unsocket':if(typeof m.index!=='number')throw Error('Invalid socket.');unsocketGem(inv,item,m.index);break;
+        case 'combine':if(!Array.isArray(m.ids)||m.ids.some(x=>typeof x!=='string'))throw Error('Invalid gems.');combineGems(inv,m.ids,'gem:'+crypto.randomUUID());break;
+        default:throw Error('Unknown inventory command.');
+      }
+      await txn.put(key,inv);
+    });await this.sendInventory(c);
+  }
+  private async pickup(c:Connection,id:unknown){
+    if(typeof id!=='string')throw Error('Invalid drop.');
+    await this.syncLoot(c.room);const entry=this.battles.get(c.room),b=entry?.battle;
+    const drop=b?.loot?.drops.find(d=>d.id===id&&d.owner===c.profile.id);
+    if(!entry||!b?.loot||!drop||!(b.players[c.profile.id]?.hp>0)||Math.hypot(c.position.x-drop.x,c.position.y-drop.y)>LOOT_RULES.pickupRadius||!segmentClear(c.position,drop,2,riftGeometry(b.rift)))throw Error('Move closer to your loot.');
+    const state={...b.loot,drops:b.loot.drops.filter(d=>d.id!==id)},key='inventory:'+c.profile.id;
+    await this.ctx.storage.transaction(async txn=>{const inv=await txn.get<Inventory>(key)??newInventory(c.profile.id);addItem(inv,drop.item);await txn.put(key,inv);await txn.put('battle:'+c.room,{...b,loot:state});});
+    b.loot=state;entry.savedAt=Date.now();await this.sendInventory(c);this.sendBattle(c.room,Date.now(),true);
+  }
   private async settleRift(room:string){
+    await this.syncLoot(room);
     const entry=this.battles.get(room),b=entry?.battle,run=b?.run;
     if(!entry||!b||!run||run.settled||(!b.complete&&!run.failed))return;
     // Freeze the eligible list at boss defeat; unlock records and completion checkpoint are atomic.
@@ -84,10 +148,11 @@ export class GameWorld extends DurableObject<Env>{
       if(b.complete)for(const id of run.eligible??[]){
         const key='rift-unlocks:'+id,u=await txn.get<RiftUnlocks>(key)??initialUnlocks();
         await txn.put(key,unlockNext(u,run));
+        if(b.loot){const k='inventory:'+id,inv=await txn.get<Inventory>(k)??newInventory(id);refreshShop(inv,this.shopLevel(unlockNext(u,run)));await txn.put(k,inv);}
       }
       await txn.put('battle:'+room,{...b,run:{...run,settled:true}});
     });
-    run.settled=true;entry.savedAt=Date.now();
+    run.settled=true;entry.savedAt=Date.now();if(b.loot)for(const id of run.eligible??[]){const c=this.connected.get(id);if(c)await this.sendInventory(c);}
   }
   private async rescaleParty(room:string|undefined|null,size:number){
     if(!room||size===0)return;
@@ -111,7 +176,7 @@ export class GameWorld extends DurableObject<Env>{
     if(!entry||(!force&&now-entry.sentAt<48))return;
     entry.sentAt=now;
     const members=this.occupants(room),view=combatView(entry.battle,room,new Set(members.map(c=>c.profile.id)));
-    for(const c of members)this.send(c,view);
+    for(const c of members)this.send(c,{...view,loot:entry.battle.loot?.drops.filter(d=>d.owner===c.profile.id)});
   }
   private async saveBattle(room:string,force=false){
     const entry=this.battles.get(room);
@@ -134,7 +199,8 @@ export class GameWorld extends DurableObject<Env>{
     if(!id)return null;
     return await this.ctx.storage.get<Profile>('profile:'+id)??null;
   }
-  async fetch(req:Request):Promise<Response>{
+  fetch(req:Request):Promise<Response>{return this.serial(()=>this.handleFetch(req));}
+  private async handleFetch(req:Request):Promise<Response>{
     const path=new URL(req.url).pathname;
     let profile=await this.authenticate(req);
     if(path==='/api/session'){
@@ -185,7 +251,7 @@ export class GameWorld extends DurableObject<Env>{
       const party=p?{...p,people:await Promise.all(p.members.map(async id=>({...await this.profile(id),online:this.connected.has(id),room:this.connected.get(id)?.room??'offline'})))}:null;
       const invites=await Promise.all(this.book.data.invites.filter(i=>i.to===c.profile.id&&i.expires>Date.now()).map(async i=>({party:i.party,from:await this.profile(i.from)})));
       const message:WorldView={type:'world',unlocks:await this.unlocks(c.profile.id),rift:this.battles.get(c.room)?.battle.rift,loadout:c.loadout??DEFAULT_LOADOUT,self:c.profile,room:c.room,players:all.filter(a=>a.room===c.room).map(a=>this.presence(a)),hub:c.room===HUB?all.filter(a=>a.room===HUB).map(a=>a.profile):[],party,invites};
-      this.send(c,message);
+      this.send(c,message);await this.sendInventory(c);
     }
     for(const room of new Set(all.map(c=>c.room)))if(room!==HUB)this.sendBattle(room,Date.now(),true);
   }
@@ -211,7 +277,8 @@ export class GameWorld extends DurableObject<Env>{
       for(const id of ids)if(this.connected.has(id))await this.transfer(id,room);
     }
   }
-  async webSocketMessage(ws:WebSocket,raw:string|ArrayBuffer){
+  webSocketMessage(ws:WebSocket,raw:string|ArrayBuffer){return this.serial(()=>this.handleMessage(ws,raw));}
+  private async handleMessage(ws:WebSocket,raw:string|ArrayBuffer){
     const a=ws.deserializeAttachment() as Attachment|null;
     if(!a)return;
     const c=this.connected.get(a.profile.id);
@@ -256,6 +323,8 @@ export class GameWorld extends DurableObject<Env>{
     const id=c.profile.id;
     try{
       switch(m.type){
+        case 'inventory':await this.inventoryCommand(c,m);return;
+        case 'pickup':await this.pickup(c,m.id);return;
         case 'loadout':{
           if(c.room!==HUB||!validLoadout(m.loadout))throw Error('Choose a valid test kit in the hub.');
           c.loadout=m.loadout;this.attach(c);await this.ctx.storage.put('loadout:'+id,c.loadout);break;
@@ -279,7 +348,7 @@ export class GameWorld extends DurableObject<Env>{
         case 'open':{
           if(c.room!==HUB)throw Error('Open rifts from the hub.');
           const options=m.options??DEFAULT_RIFT_OPTIONS;if(!validRiftOptions(options)||!canOpenRift(options,await this.unlocks(id)))throw Error('That rift tier is locked.');
-          this.book.open(id,this.online(),options);break;
+          const inv=await this.inventory(id);this.book.open(id,this.online(),options);this.book.party(id)!.gearRun=inv.mode==='equipment';break;
         }
         case 'ready':if(typeof m.yes!=='boolean')throw Error('Invalid response.');else this.book.respond(id,m.yes);break;
         case 'cancel':this.book.cancel(id);break;
@@ -307,7 +376,8 @@ export class GameWorld extends DurableObject<Env>{
       await this.broadcast();
     }catch(e){this.send(c,{type:'notice',text:e instanceof Error?e.message:'Request failed.'});}
   }
-  async webSocketClose(ws:WebSocket){
+  webSocketClose(ws:WebSocket){return this.serial(()=>this.handleClose(ws));}
+  private async handleClose(ws:WebSocket){
     const a=ws.deserializeAttachment() as Attachment|null;
     if(!a||this.connected.get(a.profile.id)?.ws!==ws)return;
     const c=this.connected.get(a.profile.id)!;if(c.room!==HUB){this.advanceRoom(c.room,Date.now());await this.settleRift(c.room);}this.connected.delete(a.profile.id);

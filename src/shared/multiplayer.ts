@@ -1,3 +1,4 @@
+import type { Inventory, ShopOffer } from './inventory.ts';
 import { DEFAULT_RIFT_OPTIONS } from './rift-run.ts';
 import type { RiftOptions, RiftUnlocks } from './rift-run.ts';
 import { ARENA } from './arena.ts';
@@ -11,12 +12,13 @@ import type { InputFrame } from './protocol.ts';
 export const PALETTE = ['#63bda6','#e6b86d','#87a8ed','#c998e9','#ec8790','#92cb74'];
 export interface Profile { id:string; name:string; color:string }
 export interface Presence extends Profile, PlayerState {}
-export interface Party { riftOptions?:RiftOptions; id:string; members:string[]; active:string|null; ready:Record<string,'pending'|'yes'|'later'>|null; closeVotes:string[]|null }
+export interface Party {gearRun?:boolean; riftOptions?:RiftOptions; id:string; members:string[]; active:string|null; ready:Record<string,'pending'|'yes'|'later'>|null; closeVotes:string[]|null }
 export interface Invite { from:string; to:string; party:string; expires:number }
 export interface PartyData { parties:Party[]; invites:Invite[] }
 export interface PartyView extends Party { people:(Profile & {online:boolean; room:string})[] }
 export interface WorldView { type:'world'; unlocks?:RiftUnlocks; rift?:RiftDescriptor; loadout?:Loadout; self:Profile; room:string; players:Presence[]; hub:Profile[]; party:PartyView|null; invites:{party:string; from:Profile}[] }
-export type ServerMessage = WorldView | CombatView | {type:'position'; player:Presence; sequence:number; room?:string} | {type:'notice';text:string};
+export interface InventoryView {type:'inventory'; inventory:Inventory; offers:ShopOffer[]}
+export type ServerMessage = InventoryView | WorldView | CombatView | {type:'position'; player:Presence; sequence:number; room?:string} | {type:'notice';text:string};
 export const HUB='hub';
 export function moveAuthoritative(state:PlayerState,input:InputFrame,elapsedMs:number,arena:ArenaGeometry=ARENA) {
   let remaining=Math.min(150,Math.max(0,elapsedMs))/1000;

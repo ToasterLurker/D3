@@ -1,3 +1,5 @@
+import { audio } from './audio.ts';
+import { InventoryPanel } from './inventory-ui.ts';
 import { closeItemPreview, openItemPreview } from './item-preview.ts';
 import { initialUnlocks, RIFT_MODES } from '../shared/rift-run.ts';
 import type { RiftMode } from '../shared/rift-run.ts';
@@ -13,6 +15,9 @@ import type { InputFrame } from '../shared/protocol.ts';
 import { directionChanged, INPUT_SEND_MS, MAX_INPUT_BATCH } from '../shared/prediction.ts';
 export class Network {
   world:WorldView|null=null;
+  private previousGold:number|null=null;
+  private previousItems=new Set<string>();
+  inventoryPanel=new InventoryPanel(m=>this.command('inventory',m));
   onWorld:(world:WorldView,previous:WorldView|null)=>void=()=>{};
   onPosition:(player:Presence,sequence:number)=>void=()=>{};
   onDisconnect:()=>void=()=>{};
@@ -44,7 +49,7 @@ export class Network {
         let m:ServerMessage;try{m=JSON.parse(e.data);}catch{return;}
         if(m.type==='world'){
           const previous=this.world;this.world=m;if(!previous||previous.room!==m.room)this.resetInput();this.status('Online',true);
-          this.onWorld(m,previous);this.render();
+          this.onWorld(m,previous);this.inventoryPanel.location(m.room===HUB,m.loadout?.kit??DEFAULT_LOADOUT.kit);this.render();
         }else if(m.type==='position'){
           if(m.room&&m.room!==this.world?.room)return;
           if(m.player.id===this.world?.self.id){
@@ -59,11 +64,12 @@ export class Network {
           this.onPosition(m.player,m.sequence);
         }
         else if(m.type==='combat'&&m.room===this.world?.room)this.onCombat(m);
-        else if(m.type==='notice')this.notice(m.text);
+        else if(m.type==='inventory'){const items=Object.keys(m.inventory.items);if(this.previousGold!==null){if(items.some(id=>!this.previousItems.has(id)))audio.ui('pickup');else if(m.inventory.gold>this.previousGold)audio.ui('gold');}this.previousGold=m.inventory.gold;this.previousItems=new Set(items);this.inventoryPanel.update(m.inventory,m.offers,this.world?.room===HUB,this.world?.loadout?.kit??DEFAULT_LOADOUT.kit);}
+        else if(m.type==='notice'){this.notice(m.text);this.inventoryPanel.notice(m.text);}
       };
       ws.onclose=e=>{
         if(this.ws!==ws)return;
-        this.world=null;this.resetInput();this.onDisconnect();this.render();
+        this.world=null;this.previousGold=null;this.previousItems.clear();this.inventoryPanel.close();this.resetInput();this.onDisconnect();this.render();
         if(e.code===4001){this.stopped=true;this.status('Session moved');this.notice('This guest is open in another tab. Click Reconnect to take over.');}
         else{this.status('Reconnecting…');this.schedule();}
       };
@@ -109,7 +115,7 @@ export class Network {
     const w=this.world;
     if(w?.room!==HUB)closeItemPreview();
     if(!w){root.append(el('h2','Multiplayer'),el('p','Connect to the shared world. You can practice movement while offline.'),button('Reconnect',()=>{this.stopped=false;if(!this.ws||this.ws.readyState===WebSocket.CLOSED)void this.connect();}));return;}
-    root.append(el('h2','Your character'));
+    root.append(el('h2','Your character'),button('Equipment & inventory · I',()=>{audio.ui('click');this.inventoryPanel.toggle();}),audio.panel());
     const form=document.createElement('form');form.className='profile-form';
     const name=document.createElement('input');name.value=w.self.name;name.maxLength=24;name.setAttribute('aria-label','Character name');
     const color=document.createElement('select');color.setAttribute('aria-label','Character color');
@@ -175,9 +181,9 @@ export class Network {
         const status=!member.online?'Offline':p.ready?p.ready[member.id]:member.room===HUB?'Hub':'Instance';
         root.append(row(member.name+(member.id===w.self.id?' (you)':'')+' · '+status));
       }
-      if(p.ready){root.append(el('p',(p.riftOptions?.mode==='challenge'?'Challenge':'Standard')+' · Tier '+(p.riftOptions?.tier??1)+' · Ready check'));if(p.ready[w.self.id]==='pending')root.append(button('Ready',()=>this.command('ready',{yes:true})),button('Later',()=>this.command('ready',{yes:false})));root.append(button('Cancel check',()=>this.command('cancel')));}
+      if(p.ready){root.append(el('p',(p.riftOptions?.mode==='challenge'?'Challenge':'Standard')+' · Tier '+(p.riftOptions?.tier??1)+' · '+(p.gearRun?'Equipment':'Sandbox')+' · Ready check'));if(p.ready[w.self.id]==='pending')root.append(button('Ready',()=>this.command('ready',{yes:true})),button('Later',()=>this.command('ready',{yes:false})));root.append(button('Cancel check',()=>this.command('cancel')));}
       else if(p.active){
-        root.append(el('p',(p.riftOptions?.mode==='challenge'?'Challenge':'Standard')+' · Tier '+(p.riftOptions?.tier??1)+' · Rift open'));
+        root.append(el('p',(p.riftOptions?.mode==='challenge'?'Challenge':'Standard')+' · Tier '+(p.riftOptions?.tier??1)+' · '+(p.gearRun?'Equipment':'Sandbox')+' · Rift open'));
         root.append(w.room===HUB?button('Enter instance',()=>this.command('enter')):button('Return to hub',()=>this.command('return')));
         if(p.closeVotes)root.append(el('p','Close votes: '+p.closeVotes.length+'/'+p.people.filter(x=>x.online).length));
         if(!p.closeVotes?.includes(w.self.id))root.append(button(p.closeVotes?'Agree to close':'Close instance',()=>this.command('close')));
