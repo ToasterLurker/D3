@@ -1,3 +1,4 @@
+import { progressionOf, gainXP, allocatePoints } from '../shared/progression.ts';
 import { newInventory, gearLoadout, addItem, moveItem, equipItem, unequipItem, arrange, purchaseTab, sell, salvage, repair, applyDeathWear, socketGem, unsocketGem, combineGems, shopOffers, buy, refreshShop, SLOTS } from '../shared/inventory.ts';
 import type { Inventory } from '../shared/inventory.ts';
 import { newLootState, collectLoot, LOOT_RULES } from '../shared/loot.ts';
@@ -32,7 +33,7 @@ export default {
   async fetch(req:Request,env:Env):Promise<Response>{
     const url=new URL(req.url);
     if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);
-    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:4,version:'0.4.2'});
+    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:5,version:'0.5.0'});
     if(!((url.pathname==='/api/session'&&req.method==='POST')||(url.pathname==='/api/socket'&&req.method==='GET'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')))return json({error:'Not found'},404);
     if(req.headers.get('Origin')!==url.origin)return json({error:'Origin rejected'},403);
     return env.WORLD.get(env.WORLD.idFromName('phase-one-world')).fetch(req);
@@ -77,8 +78,10 @@ export class GameWorld extends DurableObject<Env>{
     const entry=(await this.getBattle(c.room,true))!;
     const map=riftGeometry(entry.battle.rift);
     if(fresh||!canOccupy(c.position.x,c.position.y,ARENA.radius,map))c.position=createPlayer(map);
-    const p=addCombatant(entry.battle,c.profile.id,entry.battle.loot?gearLoadout(await this.inventory(c.profile.id),c.loadout?.kit??DEFAULT_LOADOUT.kit):c.loadout??DEFAULT_LOADOUT);
-    if(entry.battle.loot){const l=gearLoadout(await this.inventory(c.profile.id),p.loadout.kit);p.loadout=l;p.maxHp=maxHealth(l.stats);p.hp=Math.min(p.hp,p.maxHp);p.maxResource=maxResource(l);p.resource=Math.min(p.resource,p.maxResource);}
+    const inv=entry.battle.loot?await this.inventory(c.profile.id):undefined;
+    if(inv&&entry.battle.loot)(entry.battle.loot.levels??={})[c.profile.id]=progressionOf(inv).level;
+    const p=addCombatant(entry.battle,c.profile.id,inv?gearLoadout(inv,c.loadout?.kit??DEFAULT_LOADOUT.kit):c.loadout??DEFAULT_LOADOUT);
+    if(inv){const l=gearLoadout(inv,p.loadout.kit);p.loadout=l;p.maxHp=maxHealth(l.stats);p.hp=Math.min(p.hp,p.maxHp);p.maxResource=maxResource(l);p.resource=Math.min(p.resource,p.maxResource);}
     if(!c.position.dodge)c.position=combatPosition(c.position,p.loadout.stats.dex,blockMask(p.loadout));
     c.position.blockMask=blockMask(p.loadout);c.position.blocking=false;p.blocking=false;c.position.moveFactor=movementFactor(p.statuses,entry.battle.time);
     c.position.stunned=(p.stunUntil??0)>entry.battle.time;c.position.rooted=(p.rootUntil??0)>entry.battle.time;
@@ -87,16 +90,16 @@ export class GameWorld extends DurableObject<Env>{
     return entry;
   }
   private async unlocks(id:string):Promise<RiftUnlocks>{return await this.ctx.storage.get<RiftUnlocks>('rift-unlocks:'+id)??initialUnlocks();}
-  private async inventory(id:string){const k='inventory:'+id,existing=await this.ctx.storage.get<Inventory>(k);if(existing)return existing;const inv=newInventory(id);await this.ctx.storage.put(k,inv);return inv;}
-  private shopLevel(u:RiftUnlocks){return Math.min(25,5*Math.max(u.standard,u.challenge));}
-  private async sendInventory(c:Connection){const inv=await this.inventory(c.profile.id);this.send(c,{type:'inventory',inventory:inv,offers:shopOffers(c.profile.id,inv,this.shopLevel(await this.unlocks(c.profile.id)))});}
+  private async inventory(id:string){const k='inventory:'+id,existing=await this.ctx.storage.get<Inventory>(k);if(existing)return {...existing,progression:progressionOf(existing)};const inv=newInventory(id);await this.ctx.storage.put(k,inv);return inv;}
+  private shopLevel(u:RiftUnlocks,inv:Inventory){return Math.min(progressionOf(inv).level,5*Math.max(u.standard,u.challenge));}
+  private async sendInventory(c:Connection){const inv=await this.inventory(c.profile.id);this.send(c,{type:'inventory',inventory:inv,offers:shopOffers(c.profile.id,inv,this.shopLevel(await this.unlocks(c.profile.id),inv))});}
   private async syncLoot(room:string){
     const entry=this.battles.get(room);if(!entry?.battle.loot)return;
     const b=entry.battle,event=collectLoot(b,room,this.occupants(room).map(c=>({id:c.profile.id,position:c.position})));if(!event)return;
-    const ids=new Set([...Object.keys(event.gold),...Object.keys(event.wear)]);
+    const ids=new Set([...Object.keys(event.gold),...Object.keys(event.xp),...Object.keys(event.wear)]);
     const updates=await this.ctx.storage.transaction(async txn=>{
       const result:Record<string,Inventory>={};
-      for(const id of ids){const key='inventory:'+id,inv=await txn.get<Inventory>(key)??newInventory(id);inv.gold+=event.gold[id]??0;if(event.wear[id])applyDeathWear(inv,event.wear[id]);await txn.put(key,inv);result[id]=inv;}
+      for(const id of ids){const key='inventory:'+id,inv=await txn.get<Inventory>(key)??newInventory(id);inv.gold+=event.gold[id]??0;inv.progression=gainXP(progressionOf(inv),event.xp[id]??0);(event.state.levels??={})[id]=inv.progression.level;if(event.wear[id])applyDeathWear(inv,event.wear[id]);await txn.put(key,inv);result[id]=inv;}
       const players={...b.players};for(const id of Object.keys(event.wear)){const p=b.players[id];if(p){const l=gearLoadout(result[id],p.loadout.kit),maxHp=maxHealth(l.stats),maxRes=maxResource(l);players[id]={...p,loadout:l,maxHp,hp:Math.min(p.hp,maxHp),maxResource:maxRes,resource:Math.min(p.resource,maxRes)};}}
       await txn.put('battle:'+room,{...b,players,loot:event.state});return result;
     });
@@ -108,12 +111,13 @@ export class GameWorld extends DurableObject<Env>{
   private async inventoryCommand(c:Connection,m:Record<string,unknown>){
     const id=c.profile.id,key='inventory:'+id,action=m.action,hub=c.room===HUB;
     if(!hub&&!(action==='move'&&m.zone==='bag'||action==='arrange'&&m.zone==='bag'))throw Error('Manage equipment and vendors in the hub.');
-    const level=this.shopLevel(await this.unlocks(id));
+    const unlocks=await this.unlocks(id);
     await this.ctx.storage.transaction(async txn=>{
       const inv=await txn.get<Inventory>(key)??newInventory(id);
       const item=typeof m.id==='string'?m.id:'',zone=m.zone==='stash'?'stash':'bag',tab=typeof m.tab==='number'?m.tab:0;
       if(!hub&&item&&inv.items[item]?.location.zone!=='bag')throw Error('Only bag items can be moved in a rift.');
       switch(action){
+        case 'allocate':inv.progression=allocatePoints(progressionOf(inv),m.allocated);break;
         case 'mode':if(m.mode!=='sandbox'&&m.mode!=='equipment')throw Error('Invalid mode.');inv.mode=m.mode;break;
         case 'move':moveItem(inv,item,zone,typeof m.x==='number'?m.x:undefined,typeof m.y==='number'?m.y:undefined,tab);break;
         case 'equip':if(!SLOTS.includes(m.slot as typeof SLOTS[number]))throw Error('Invalid slot.');equipItem(inv,item,m.slot as typeof SLOTS[number]);break;
@@ -121,7 +125,7 @@ export class GameWorld extends DurableObject<Env>{
         case 'arrange':arrange(inv,zone,tab);break;
         case 'tab':purchaseTab(inv);break;
         case 'sell':sell(inv,item);break;case 'salvage':salvage(inv,item);break;case 'repair':repair(inv,item);break;
-        case 'buy':buy(inv,id,level,item);break;
+        case 'buy':buy(inv,id,this.shopLevel(unlocks,inv),item);break;
         case 'socket':if(typeof m.gem!=='string'||typeof m.index!=='number')throw Error('Invalid socket.');socketGem(inv,item,m.gem,m.index);break;
         case 'unsocket':if(typeof m.index!=='number')throw Error('Invalid socket.');unsocketGem(inv,item,m.index);break;
         case 'combine':if(!Array.isArray(m.ids)||m.ids.some(x=>typeof x!=='string'))throw Error('Invalid gems.');combineGems(inv,m.ids,'gem:'+crypto.randomUUID());break;
@@ -148,7 +152,7 @@ export class GameWorld extends DurableObject<Env>{
       if(b.complete)for(const id of run.eligible??[]){
         const key='rift-unlocks:'+id,u=await txn.get<RiftUnlocks>(key)??initialUnlocks();
         await txn.put(key,unlockNext(u,run));
-        if(b.loot){const k='inventory:'+id,inv=await txn.get<Inventory>(k)??newInventory(id);refreshShop(inv,this.shopLevel(unlockNext(u,run)));await txn.put(k,inv);}
+        if(b.loot){const k='inventory:'+id,inv=await txn.get<Inventory>(k)??newInventory(id);refreshShop(inv,this.shopLevel(unlockNext(u,run),inv));await txn.put(k,inv);}
       }
       await txn.put('battle:'+room,{...b,run:{...run,settled:true}});
     });

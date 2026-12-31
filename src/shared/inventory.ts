@@ -1,3 +1,5 @@
+import { newProgression, progressionOf } from './progression.ts';
+import type { Progression } from './progression.ts';
 import { ITEM_SUBTYPES, RARITIES, RARITY_AFFIXES } from './item-data.ts';
 import type { EquipSlot, ItemRoll, Rarity } from './item-data.ts';
 import { allowedSlots, generateItem, itemActive, itemAttributes, itemBlock, itemStat, itemWeaponDamage, itemAbilityDamage, occupiesBothHands } from './items.ts';
@@ -5,7 +7,7 @@ import { ELEMENTS, magical } from './combat-data.ts';
 import type { Attributes, Kit, Loadout, Weapon, GearHand } from './combat-data.ts';
 import { seededRandom } from './rift.ts';
 import type { Defenses } from './defense.ts';
-export const INVENTORY_RULES={bagWidth:10,bagHeight:6,stashWidth:10,stashHeight:8,maxTabs:6,starterGold:100,characterLevel:25,tabBaseCost:250,normalDeathWear:10,glassDeathWear:25} as const;
+export const INVENTORY_RULES={bagWidth:10,bagHeight:6,stashWidth:10,stashHeight:8,maxTabs:6,starterGold:100,tabBaseCost:250,normalDeathWear:10,glassDeathWear:25} as const;
 export const SLOTS=['mainHand','offHand','helmet','armor','ring1','ring2','amulet'] as const;
 export const GEMS=['ruby','emerald','sapphire'] as const;
 export type GemKind=typeof GEMS[number];
@@ -15,7 +17,7 @@ export const isGem=(i:OwnedItem):i is Gem=>i.kind==='gem';
 export type Location={zone:'bag'|'stash';x:number;y:number;tab?:number}|{zone:'equipped';slot:EquipSlot}|{zone:'socket';host:string;index:number}|{zone:'recovery'};
 export interface Owned {item:OwnedItem;location:Location}
 export interface Inventory {
- version:1;mode:'sandbox'|'equipment';items:Record<string,Owned>;
+ version:1;progression?:Progression;mode:'sandbox'|'equipment';items:Record<string,Owned>;
  gold:number;materials:number;keys:number;tabs:number;shopCycle:number;shopLevel?:number;bought:string[];
 }
 export const hashSeed=(value:string)=>{let n=2166136261;for(const c of value)n=Math.imul(n^c.charCodeAt(0),16777619);return n>>>0;};
@@ -26,7 +28,7 @@ export function newGem(id:string,gem:GemKind,tier=1):Gem {
  return {id,kind:'gem',gem,tier,name:gem[0].toUpperCase()+gem.slice(1)+' · Tier '+tier,size:[1,1]};
 }
 export function newInventory(owner:string):Inventory{
- const inv:Inventory={version:1,mode:'sandbox',items:{},gold:INVENTORY_RULES.starterGold,materials:0,keys:0,tabs:1,shopCycle:0,shopLevel:5,bought:[]};
+ const inv:Inventory={version:1,progression:newProgression(),mode:'sandbox',items:{},gold:INVENTORY_RULES.starterGold,materials:0,keys:0,tabs:1,shopCycle:0,shopLevel:1,bought:[]};
  for(const [subtype,slot] of [['longsword','mainHand'],['buckler','offHand'],['helm','helmet'],['cuirass','armor']] as const){
   const id='starter:'+owner+':'+subtype,item=generateItem({id,seed:hashSeed(id),subtype,level:1,rarity:'common'});
   inv.items[id]={item,location:{zone:'equipped',slot}};
@@ -153,7 +155,7 @@ export function buy(inv:Inventory,owner:string,level:number,id:string){
 }
 export function refreshShop(inv:Inventory,level=inv.shopLevel??5){inv.shopCycle++;inv.shopLevel=level;inv.bought=[];}
 export function gearLoadout(inv:Inventory,kit:Kit):Loadout{
- const stats:Attributes={str:10,dex:10,int:10},defenses:Defenses={};
+ const a=progressionOf(inv).allocated;const stats:Attributes={str:10+a.str,dex:10+a.dex,int:10+a.int},defenses:Defenses={};
  for(const {item,location} of Object.values(inv.items)){
   if(location.zone!=='equipped'||isGem(item)||!itemActive(item))continue;
   const bonus=itemAttributes(item);for(const a of ['str','dex','int'] as const)stats[a]+=bonus[a];

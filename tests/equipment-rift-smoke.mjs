@@ -40,7 +40,7 @@ try{
  A.send('inventory',{action:'mode',mode:'equipment'});await until(()=>A.inventory.mode==='equipment','mode');await sleep(150);
  A.send('open',{options:{mode:'standard',tier:1}});await until(()=>A.combat?.run&&A.combat.loot,'combat');
  const map=generateRift(A.world.rift),started=Date.now();let lastProgress=-1,lastReport=Date.now(),lastPickup=0,picked=[],lastAction=0;
- const startGold=A.inventory.gold;
+ const startGold=A.inventory.gold;assert.equal(A.inventory.progression.level,1);
  while(!A.combat.complete&&Date.now()-started<160000){
   const v=A.combat,pos=A.pos,p=v.players.find(p=>p.id===A.id);if(v.run.killed!==lastProgress){lastProgress=v.run.killed;console.log('Progress:',lastProgress,'/',v.run.target,'HP',p.hp,'deaths',p.deaths??0,'gold',A.inventory.gold);}
   const drop=v.loot.find(d=>Math.hypot(d.x-pos.x,d.y-pos.y)<75&&segmentClear(pos,d,2,map));
@@ -65,6 +65,9 @@ try{
  A.send('pickup',{id:bossDrop.id});await until(()=>A.inventory.items[bossDrop.id],'real boss loot pickup');assert.ok(A.inventory.gold>startGold);await sleep(150);
  A.send('pickup',{id:bossDrop.id});await until(()=>A.notice.includes('closer'),'duplicate pickup denied');await sleep(150);
  A.send('portal');await until(()=>A.world.room==='hub','portal');assert.equal(A.world.unlocks.standard,2);
- A.ws.close();await sleep(180);const A2=await connect(A.profile,A.cookie);await until(()=>A2.inventory,'reconnect inventory');assert.ok(A2.inventory.items[bossDrop.id]);assert.equal(A2.inventory.gold,A.inventory.gold);assert.equal(A2.inventory.shopCycle,1);
- console.log('PASS: full normal-gear solo rift, boss loot pickup, duplicate rejection, persistent gold, shop refresh and item ownership.');
+ assert.ok(A.inventory.progression.level>=2,'earned XP through actual kills');const progress=structuredClone(A.inventory.progression);
+ await sleep(150);A.send('inventory',{action:'allocate',allocated:{str:999,dex:0,int:0}});await until(()=>A.notice.includes('attribute points'),'forged points rejected');
+ await sleep(150);A.send('inventory',{action:'allocate',allocated:{str:5,dex:3,int:2}});await until(()=>A.inventory.progression.allocated.str===5,'allocate points');
+ A.ws.close();await sleep(180);const A2=await connect(A.profile,A.cookie);await until(()=>A2.inventory,'reconnect inventory');assert.ok(A2.inventory.items[bossDrop.id]);assert.equal(A2.inventory.gold,A.inventory.gold);assert.equal(A2.inventory.shopCycle,1);assert.equal(A2.inventory.progression.level,progress.level);assert.equal(A2.inventory.progression.xp,progress.xp);assert.deepEqual(A2.inventory.progression.allocated,{str:5,dex:3,int:2});
+ console.log('PASS: full normal-gear solo rift, boss loot pickup, duplicate rejection, persistent gold, shop refresh, item ownership, XP, allocation and persistence.');
 }finally{for(const c of clients){try{c.ws.close();}catch{}}await emulator.dispose();}

@@ -1,3 +1,4 @@
+import { progressionOf, xpToNext, attributePoints, abilityPoints, availablePoints } from '../shared/progression.ts';
 import { dimensions, equipped, equipItem, addItem, isGem, itemValue, salvageValue, repairCost, tabCost, SLOTS, gemPower, gemAttribute, gearLoadout, INVENTORY_RULES } from '../shared/inventory.ts';
 import type { Inventory, ShopOffer, Owned, OwnedItem } from '../shared/inventory.ts';
 import { itemStat, itemBlock, allowedSlots, itemWeaponDamage } from '../shared/items.ts';
@@ -11,7 +12,7 @@ const rarity=(i:OwnedItem)=>isGem(i)?'gem':i.rarity;
 export class InventoryPanel {
  private dialog=document.createElement('dialog');
  private selected='';private selectedOffer='';private tab=0;private pane:'stash'|'shop'='stash';
- private data:Inventory|null=null;private offers:ShopOffer[]=[];private hub=true;private kit:Kit='warrior';private message='';
+ private progressionOpen=false;private data:Inventory|null=null;private offers:ShopOffer[]=[];private hub=true;private kit:Kit='warrior';private message='';
  constructor(private command:(m:Record<string,unknown>)=>void){
   this.dialog.className='inventory-dialog';document.body.append(this.dialog);
  }
@@ -27,6 +28,7 @@ export class InventoryPanel {
   const pick=(id:string)=>{this.selectedOffer='';this.selected=this.selected===id?'':id;this.render();};
   const head=el('div','','inventory-header');head.append(el('h2','Equipment & inventory'),button('Close',()=>this.close()));
   const wallet=el('div',inv.gold+' gold   ·   '+inv.materials+' materials   ·   '+inv.keys+' keys','inventory-wallet');
+  const progression=this.progressionPanel(inv);
   const layout=el('div','','inventory-layout'),left=el('section'),middle=el('section'),right=el('section');
   const mode=el('div','','inventory-mode');mode.append(el('strong','Next rift: '+(inv.mode==='equipment'?'Equipment':'Sandbox')));
   if(this.hub)mode.append(button(inv.mode==='equipment'?'Use sandbox':'Use equipment',()=>this.send('mode',{mode:inv.mode==='equipment'?'sandbox':'equipment'})));
@@ -50,7 +52,19 @@ export class InventoryPanel {
   else if(offer){this.details(detail,inv,{item:offer.item,location:{zone:'recovery'}},stats.stats,true);detail.append(button('Buy · '+offer.price+'g',()=>this.send('buy',{id:offer.id})));}
   else detail.append(el('p','Select an item to inspect, equip, move, or manage.'));
   for(const o of Object.values(inv.items).filter(o=>o.location.zone==='recovery')){detail.append(button('Recover '+o.item.name,()=>this.send('move',{id:o.item.id,zone:'bag'})));}
-  layout.append(left,middle,right);this.dialog.replaceChildren(head,wallet,mode,layout,detail,el('p',this.message,'inventory-message'));
+  layout.append(left,middle,right);this.dialog.replaceChildren(head,wallet,progression,mode,layout,detail,el('p',this.message,'inventory-message'));
+ }
+ private progressionPanel(inv:Inventory){
+  const p=progressionOf(inv),next=xpToNext(p.level),root=document.createElement('details');root.className='progression-panel';root.open=this.progressionOpen;root.ontoggle=()=>{this.progressionOpen=root.open;};
+  root.append(el('summary','Level '+p.level+' · '+(next?p.xp+' / '+next+' XP':'Max level')+' · '+availablePoints(p)+' attribute points · '+abilityPoints(p.level)+' ability points'));
+  const bar=document.createElement('progress');bar.max=next||1;bar.value=next?p.xp:1;bar.setAttribute('aria-label','Level progress');root.append(bar);
+  const row=el('div','','progression-fields'),inputs={} as Record<'str'|'dex'|'int',HTMLInputElement>;
+  const available=el('span','');const apply=button('Apply attributes',()=>this.send('allocate',{allocated:{str:Number(inputs.str.value),dex:Number(inputs.dex.value),int:Number(inputs.int.value)}}));
+  const recalc=()=>{const values=Object.values(inputs).map(i=>Number(i.value)),valid=values.every(v=>Number.isInteger(v)&&v>=0),remaining=attributePoints(p.level)-values.reduce((a,b)=>a+b,0);available.textContent=valid?'Unspent: '+remaining:'Enter whole, nonnegative values.';apply.disabled=!this.hub||!valid||remaining<0;};
+  for(const a of ['str','dex','int'] as const){const lab=el('label',a.toUpperCase());const input=document.createElement('input');input.type='number';input.min='0';input.max=String(attributePoints(p.level));input.step='1';input.value=String(p.allocated[a]);input.disabled=!this.hub;input.setAttribute('aria-label',a.toUpperCase()+' allocated points');input.oninput=recalc;inputs[a]=input;lab.append(input);row.append(lab);}
+  const refund=button('Refund all',()=>{for(const input of Object.values(inputs))input.value='0';recalc();});refund.disabled=!this.hub;
+  row.append(refund,apply,available);recalc();root.append(row,el('small',this.hub?'Set your allocated points and apply. Free reallocation in the hub. Ability points are reserved for the skill trees.':'Earn XP in equipment rifts; allocate points in the hub.'));
+  return root;
  }
  private details(root:HTMLElement,inv:Inventory,o:Owned,stats:ReturnType<typeof gearLoadout>['stats'],preview=false){
   const i=o.item,l=o.location,id=i.id;root.append(el('h3',i.name,rarity(i)));

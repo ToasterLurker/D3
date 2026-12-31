@@ -1,3 +1,5 @@
+import { progressionOf, xpToNext, availablePoints } from '../shared/progression.ts';
+import type { Progression } from '../shared/progression.ts';
 import { audio } from './audio.ts';
 import { InventoryPanel } from './inventory-ui.ts';
 import { closeItemPreview, openItemPreview } from './item-preview.ts';
@@ -16,6 +18,7 @@ import { directionChanged, INPUT_SEND_MS, MAX_INPUT_BATCH } from '../shared/pred
 export class Network {
   world:WorldView|null=null;
   private previousGold:number|null=null;
+  private progression:Progression|null=null;
   private previousItems=new Set<string>();
   inventoryPanel=new InventoryPanel(m=>this.command('inventory',m));
   onWorld:(world:WorldView,previous:WorldView|null)=>void=()=>{};
@@ -64,12 +67,12 @@ export class Network {
           this.onPosition(m.player,m.sequence);
         }
         else if(m.type==='combat'&&m.room===this.world?.room)this.onCombat(m);
-        else if(m.type==='inventory'){const items=Object.keys(m.inventory.items);if(this.previousGold!==null){if(items.some(id=>!this.previousItems.has(id)))audio.ui('pickup');else if(m.inventory.gold>this.previousGold)audio.ui('gold');}this.previousGold=m.inventory.gold;this.previousItems=new Set(items);this.inventoryPanel.update(m.inventory,m.offers,this.world?.room===HUB,this.world?.loadout?.kit??DEFAULT_LOADOUT.kit);}
+        else if(m.type==='inventory'){const p=progressionOf(m.inventory);if(this.progression&&p.level>this.progression.level){this.levelUp(p.level);audio.ui('level');}this.progression=p;this.updateProgress();const items=Object.keys(m.inventory.items);if(this.previousGold!==null){if(items.some(id=>!this.previousItems.has(id)))audio.ui('pickup');else if(m.inventory.gold>this.previousGold)audio.ui('gold');}this.previousGold=m.inventory.gold;this.previousItems=new Set(items);this.inventoryPanel.update(m.inventory,m.offers,this.world?.room===HUB,this.world?.loadout?.kit??DEFAULT_LOADOUT.kit);}
         else if(m.type==='notice'){this.notice(m.text);this.inventoryPanel.notice(m.text);}
       };
       ws.onclose=e=>{
         if(this.ws!==ws)return;
-        this.world=null;this.previousGold=null;this.previousItems.clear();this.inventoryPanel.close();this.resetInput();this.onDisconnect();this.render();
+        this.world=null;this.progression=null;this.previousGold=null;this.previousItems.clear();this.inventoryPanel.close();this.resetInput();this.onDisconnect();this.render();
         if(e.code===4001){this.stopped=true;this.status('Session moved');this.notice('This guest is open in another tab. Click Reconnect to take over.');}
         else{this.status('Reconnecting…');this.schedule();}
       };
@@ -105,6 +108,8 @@ export class Network {
     if(this.sentAt.size>180)this.sentAt.delete(this.sentAt.keys().next().value!);
     this.command('inputBatch',{room:this.world.room,frames});
   }
+  private updateProgress(){const root=document.getElementById('character-progress');if(!root||!this.progression)return;const p=this.progression,next=xpToNext(p.level);root.replaceChildren();const line=document.createElement('div');line.textContent='Level '+p.level+' · '+(next?p.xp+' / '+next+' XP':'Max level')+(availablePoints(p)>0?' · '+availablePoints(p)+' points available':'');const bar=document.createElement('progress');bar.max=next||1;bar.value=next?p.xp:1;bar.setAttribute('aria-label','Experience progress');root.append(line,bar);}
+  private levelUp(level:number){document.getElementById('level-up-toast')?.remove();const e=document.createElement('div');e.id='level-up-toast';e.setAttribute('role','status');e.textContent='LEVEL UP · '+level;document.body.append(e);setTimeout(()=>e.remove(),4200);}
   private notice(text:string){document.getElementById('world-notice')!.textContent=text;}
   render(){
     const root=document.getElementById('world-panel')!;
@@ -115,7 +120,7 @@ export class Network {
     const w=this.world;
     if(w?.room!==HUB)closeItemPreview();
     if(!w){root.append(el('h2','Multiplayer'),el('p','Connect to the shared world. You can practice movement while offline.'),button('Reconnect',()=>{this.stopped=false;if(!this.ws||this.ws.readyState===WebSocket.CLOSED)void this.connect();}));return;}
-    root.append(el('h2','Your character'),button('Equipment & inventory · I',()=>{audio.ui('click');this.inventoryPanel.toggle();}),audio.panel());
+    const progress=el('div','','character-progress');progress.id='character-progress';root.append(el('h2','Your character'),progress,button('Equipment & inventory · I',()=>{audio.ui('click');this.inventoryPanel.toggle();}),audio.panel());this.updateProgress();
     const form=document.createElement('form');form.className='profile-form';
     const name=document.createElement('input');name.value=w.self.name;name.maxLength=24;name.setAttribute('aria-label','Character name');
     const color=document.createElement('select');color.setAttribute('aria-label','Character color');

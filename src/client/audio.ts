@@ -30,7 +30,7 @@ export class GameAudio{
    case 'death':this.tone(160,45,.38,.17,cat,'triangle');break;
   }
  }
- ui(kind:'pickup'|'gold'|'click'){if(!this.available(kind,'ui'))return;if(kind==='pickup')this.tone(420,830,.15,.13,'ui','triangle');else if(kind==='gold')this.tone(1100,1600,.08,.07,'ui');else this.tone(310,210,.055,.07,'ui');}
+ ui(kind:'pickup'|'gold'|'click'|'level'){if(!this.available(kind,'ui'))return;if(kind==='level'){this.tone(420,1300,.28,.12,'ui','triangle');this.noise(.15,.055,3200,'ui');}else if(kind==='pickup')this.tone(420,830,.15,.13,'ui','triangle');else if(kind==='gold')this.tone(1100,1600,.08,.07,'ui');else this.tone(310,210,.055,.07,'ui');}
  panel(){const root=document.createElement('details');root.className='defense-settings';const title=document.createElement('summary');title.textContent='Audio settings';root.append(title);for(const cat of categories){const label=document.createElement('label'),slider=document.createElement('input');label.textContent=cat[0].toUpperCase()+cat.slice(1)+' ';slider.type='range';slider.min='0';slider.max='100';slider.value=String(Math.round(this.settings[cat]*100));slider.setAttribute('aria-label',cat+' volume');slider.oninput=()=>{this.settings[cat]=Number(slider.value)/100;if(this.master&&cat==='master')this.master.gain.value=this.settings.master;try{localStorage.setItem('d3-audio',JSON.stringify(this.settings));}catch{}};label.append(slider);root.append(label);}return root;}
 }
 export const audio=new GameAudio();
