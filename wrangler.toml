@@ -1,0 +1,10 @@
+# The existing personal Cloudflare Worker. No Dispatch bindings or secrets.
+name = "d3"
+compatibility_date = "2026-12-31"
+workers_dev = true
+
+[build]
+command = "npm run build"
+
+[assets]
+directory = "./dist"
