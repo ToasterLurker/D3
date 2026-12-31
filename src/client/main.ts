@@ -1,0 +1,252 @@
+import Phaser from 'phaser';
+import './style.css';
+import { ARENA } from '../shared/arena.ts';
+import { Action, FIXED_DT, PROTOCOL_VERSION } from '../shared/protocol.ts';
+import type { InputFrame } from '../shared/protocol.ts';
+import { createPlayer, stepPlayer } from '../shared/simulation.ts';
+import type { PlayerState } from '../shared/simulation.ts';
+
+const $ = <T extends HTMLElement>(id: string): T => {
+  const el = document.getElementById(id);
+  if (!el) throw new Error('Missing UI: ' + id);
+  return el as T;
+};
+const BUILD_VERSION = '0.0.1';
+$('version').textContent = 'v' + BUILD_VERSION;
+$('protocol').textContent = 'v' + PROTOCOL_VERSION;
+
+type Feedback = { time: number; angle: number; color: number; x: number; y: number; secondary: boolean };
+class ArenaScene extends Phaser.Scene {
+  private state: PlayerState = createPlayer();
+  private avatar!: Phaser.GameObjects.Graphics;
+  private effects!: Phaser.GameObjects.Graphics;
+  private debugArt!: Phaser.GameObjects.Graphics;
+  private keys!: Record<string, Phaser.Input.Keyboard.Key>;
+  private seq = 0;
+  private acc = 0;
+  private aim: { x: number; y: number } = { x: ARENA.spawn.x + 200, y: ARENA.spawn.y };
+  private touchTarget: { x: number; y: number } | null = null;
+  private pointerInside = false;
+  private feedback: Feedback[] = [];
+  private lastInput = 'READY';
+  private lastFeedbackAt = 0;
+  private debug = false;
+  private uiTime = 0;
+
+  constructor() { super('arena'); }
+  create() {
+    this.cameras.main.setBackgroundColor('#141b20');
+    this.cameras.main.setBounds(0, 0, ARENA.width, ARENA.height);
+    this.drawArena();
+    this.avatar = this.add.graphics().setDepth(3);
+    this.effects = this.add.graphics().setDepth(4);
+    this.debugArt = this.add.graphics().setDepth(5);
+    const keyboard = this.input.keyboard!;
+    this.keys = keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT') as Record<string, Phaser.Input.Keyboard.Key>;
+    keyboard.addCapture(['W','A','S','D','UP','DOWN','LEFT','RIGHT']);
+    const canvas = this.game.canvas;
+    canvas.setAttribute('aria-label', 'Top-down geometric test arena');
+    canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+    this.input.on('pointermove', (p: Phaser.Input.Pointer) => {
+      this.pointerInside = true;
+      if (p.wasTouch && p.isDown) this.touchTarget = this.worldPoint(p);
+    });
+    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
+      $('game').focus({preventScroll:true});
+      this.pointerInside = true;
+      if (p.wasTouch) {
+        this.touchTarget = this.worldPoint(p);
+        this.aim = this.touchTarget;
+        return;
+      }
+      if (p.button !== 0 && p.button !== 2) return;
+      const secondary = p.button === 2;
+      const position = this.worldPoint(p);
+      this.aim = position;
+      const angle = Math.atan2(position.y-this.state.y, position.x-this.state.x);
+      this.feedback.push({time:this.time.now,angle,color:secondary?0xdaa66c:0x7be3c3,x:this.state.x,y:this.state.y,secondary});
+      if (this.feedback.length>12) this.feedback.shift();
+      this.lastInput = secondary ? 'SECONDARY' : 'PRIMARY';
+      this.lastFeedbackAt = this.time.now;
+    });
+    this.input.on('gameout', () => { this.pointerInside = false; });
+    this.game.events.on(Phaser.Core.Events.BLUR, () => {
+      keyboard.resetKeys();
+      this.touchTarget = null;
+      this.pointerInside = false;
+    });
+    this.scale.on(Phaser.Scale.Events.RESIZE, this.resizeView, this);
+    this.resizeView();
+    $('reset').addEventListener('click', () => {
+      this.state = createPlayer();
+      this.aim = {x:this.state.x+200,y:this.state.y};
+      this.touchTarget = null;
+      this.feedback = [];
+      this.lastInput = 'READY';
+      this.lastFeedbackAt = 0;
+      this.cameras.main.centerOn(this.state.x,this.state.y);
+      $('game').focus({preventScroll:true});
+    });
+    $('debug-toggle').addEventListener('click', () => {
+      this.debug = !this.debug;
+      $('debug-toggle').setAttribute('aria-pressed', String(this.debug));
+      $('game').focus({preventScroll:true});
+    });
+    this.renderPlayer();
+    $('loading').hidden = true;
+  }
+  private resizeView() {
+    // At wide sizes the camera shows a large area; smaller windows see more via modest zoom-out.
+    const w = this.scale.gameSize.width;
+    const h = this.scale.gameSize.height;
+    const zoom = Phaser.Math.Clamp(Math.min(w / 880, h / 640), 0.63, 1.22);
+    this.cameras.main.setZoom(zoom);
+    this.cameras.main.centerOn(this.state.x, this.state.y);
+  }
+  private worldPoint(p: Phaser.Input.Pointer) {
+    const point = this.cameras.main.getWorldPoint(p.x,p.y);
+    return {x:point.x,y:point.y};
+  }
+  private drawArena() {
+    const g = this.add.graphics().setDepth(0);
+    g.fillStyle(0x202a30,1).fillRect(0,0,ARENA.width,ARENA.height);
+    g.lineStyle(1,0x334047,0.65);
+    for(let x=0;x<=ARENA.width;x+=40) g.lineBetween(x,0,x,ARENA.height);
+    for(let y=0;y<=ARENA.height;y+=40) g.lineBetween(0,y,ARENA.width,y);
+    // Outer physical boundary.
+    g.fillStyle(0x11191d,1);
+    g.fillRect(0,0,ARENA.width,ARENA.wall);
+    g.fillRect(0,ARENA.height-ARENA.wall,ARENA.width,ARENA.wall);
+    g.fillRect(0,0,ARENA.wall,ARENA.height);
+    g.fillRect(ARENA.width-ARENA.wall,0,ARENA.wall,ARENA.height);
+    g.lineStyle(2,0x53635e,1).strokeRect(ARENA.wall,ARENA.wall,ARENA.width-2*ARENA.wall,ARENA.height-2*ARENA.wall);
+    // Central training circle and subtle directional floor markers.
+    g.lineStyle(2,0x48665e,0.68).strokeCircle(700,460,122);
+    g.lineStyle(1,0x46625b,0.5).strokeCircle(700,460,100);
+    for(let i=0;i<12;i++){
+      const a=i*Math.PI/6;
+      g.lineStyle(i%3===0?3:1,0x6c8a80,0.65);
+      g.lineBetween(700+Math.cos(a)*124,460+Math.sin(a)*124,700+Math.cos(a)*(i%3===0?138:130),460+Math.sin(a)*(i%3===0?138:130));
+    }
+    g.lineStyle(1,0x56746b,0.42);
+    g.lineBetween(550,460,615,460);g.lineBetween(785,460,850,460);g.lineBetween(700,310,700,375);g.lineBetween(700,545,700,610);
+    for(const o of ARENA.obstacles){
+      g.fillStyle(0x10171b,0.45).fillRoundedRect(o.x+5,o.y+8,o.width,o.height,5);
+      g.fillStyle(0x35434a,1).fillRect(o.x,o.y,o.width,o.height);
+      g.lineStyle(2,0x60716f,1).strokeRect(o.x,o.y,o.width,o.height);
+      g.lineStyle(1,0x4d5e60,0.6).strokeRect(o.x+6,o.y+6,o.width-12,o.height-12);
+      g.fillStyle(0x899992,0.7).fillRect(o.x+8,o.y+8,13,3);
+    }
+    for(const b of [{x:490,y:350},{x:910,y:350},{x:490,y:570},{x:910,y:570}]){
+      g.lineStyle(1,0x72847e,0.7).strokeCircle(b.x,b.y,15);
+      g.lineStyle(1,0x72847e,0.5).lineBetween(b.x-21,b.y,b.x+21,b.y);
+      g.lineBetween(b.x,b.y-21,b.x,b.y+21);
+    }
+  }
+  private frame(): InputFrame {
+    const down = (...names: string[]) => names.some(k=>this.keys[k]?.isDown);
+    let mx=Number(down('D','RIGHT'))-Number(down('A','LEFT'));
+    let my=Number(down('S','DOWN'))-Number(down('W','UP'));
+    if(mx || my) this.touchTarget=null;
+    if(this.touchTarget){
+      const dx=this.touchTarget.x-this.state.x,dy=this.touchTarget.y-this.state.y;
+      const d=Math.hypot(dx,dy);
+      if(d<ARENA.radius/2){this.touchTarget=null;}
+      else {mx=dx/d;my=dy/d;this.aim={...this.touchTarget};}
+    }
+    if(this.pointerInside && !this.input.activePointer.wasTouch) this.aim=this.worldPoint(this.input.activePointer);
+    const p=this.input.activePointer;
+    const actions=p.wasTouch?0:(p.leftButtonDown()?Action.Primary:0)|(p.rightButtonDown()?Action.Secondary:0);
+    return {version:PROTOCOL_VERSION,sequence:this.seq++,moveX:mx,moveY:my,aimX:this.aim.x,aimY:this.aim.y,actions};
+  }
+  update(time:number,delta:number) {
+    this.acc += Math.min(delta/1000,0.1);
+    let frame: InputFrame | null=null;
+    while(this.acc>=FIXED_DT){
+      frame=this.frame();
+      this.state=stepPlayer(this.state,frame,FIXED_DT);
+      this.acc-=FIXED_DT;
+    }
+    this.cameras.main.centerOn(this.state.x,this.state.y);
+    this.renderPlayer();
+    this.renderEffects(time);
+    this.debugArt.clear();
+    if(this.debug){
+      this.debugArt.lineStyle(1,0xf1c46a,0.9).strokeCircle(this.state.x,this.state.y,ARENA.radius);
+      this.debugArt.lineStyle(1,0xf1c46a,0.6).lineBetween(this.state.x,this.state.y,this.aim.x,this.aim.y);
+      ARENA.obstacles.forEach(r=>this.debugArt.strokeRect(r.x,r.y,r.width,r.height));
+    }
+    if(time-this.uiTime>90){
+      this.uiTime=time;
+      $('fps').textContent=Math.round(this.game.loop.actualFps)+' FPS';
+      $('coordinate').textContent='X '+Math.round(this.state.x)+' · Y '+Math.round(this.state.y);
+      $('facing').textContent=Math.round((this.state.angle*180/Math.PI+360)%360)+'°';
+      $('movement-status').textContent=frame&&Math.hypot(frame.moveX,frame.moveY)>0.01?'Moving':'Idle';
+      $('input-status').textContent=time-this.lastFeedbackAt<500?this.lastInput:'READY';
+    }
+  }
+  private renderPlayer(){
+    const {x,y,angle}=this.state;
+    const g=this.avatar.clear();
+    g.fillStyle(0x0a1014,0.36).fillCircle(x+3,y+5,ARENA.radius+6);
+    g.lineStyle(2,0x70d1ad,0.27).strokeCircle(x,y,ARENA.radius+6);
+    g.fillStyle(0x63bda6,1).fillCircle(x,y,ARENA.radius);
+    g.lineStyle(2,0xc7f5e6,1).strokeCircle(x,y,ARENA.radius);
+    const f={x:Math.cos(angle),y:Math.sin(angle)},s={x:-f.y,y:f.x};
+    // Directional weapon indicator and small facing chevron.
+    g.fillStyle(0xe0e6dc,1);
+    const base={x:x+f.x*11+s.x*12,y:y+f.y*11+s.y*12};
+    g.fillPoints([
+      {x:base.x+s.x*3,y:base.y+s.y*3},
+      {x:base.x-s.x*3,y:base.y-s.y*3},
+      {x:base.x+f.x*26-s.x*2,y:base.y+f.y*26-s.y*2},
+      {x:base.x+f.x*31,y:base.y+f.y*31},
+      {x:base.x+f.x*26+s.x*2,y:base.y+f.y*26+s.y*2}
+    ],true);
+    g.fillStyle(0x203730,1).fillPoints([
+      {x:x+f.x*10,y:y+f.y*10},{x:x-f.x*3+s.x*5,y:y-f.y*3+s.y*5},{x:x-f.x*3-s.x*5,y:y-f.y*3-s.y*5}
+    ],true);
+  }
+  private renderEffects(time:number){
+    const g=this.effects.clear();
+    this.feedback=this.feedback.filter(p=>time-p.time<420);
+    for(const p of this.feedback){
+      const v=(time-p.time)/420;
+      const r=(p.secondary?32:22)+v*(p.secondary?94:48);
+      g.lineStyle(p.secondary?3:5,p.color,0.85*(1-v));
+      g.beginPath();
+      g.arc(p.x,p.y,r,p.angle-(p.secondary?0.7:0.42),p.angle+(p.secondary?0.7:0.42));
+      g.strokePath();
+      g.lineStyle(1,p.color,0.5*(1-v)).strokeCircle(p.x,p.y,18+v*22);
+    }
+    if(this.touchTarget){
+      g.lineStyle(2,0x8ed9bf,0.72).strokeCircle(this.touchTarget.x,this.touchTarget.y,10);
+      g.lineStyle(1,0x8ed9bf,0.35).strokeCircle(this.touchTarget.x,this.touchTarget.y,18);
+    }else if(this.pointerInside&&!this.input.activePointer.wasTouch){
+      const a=this.aim;
+      g.lineStyle(1,0x9cdfc5,0.9).strokeCircle(a.x,a.y,7);
+      g.lineBetween(a.x-12,a.y,a.x-5,a.y);g.lineBetween(a.x+5,a.y,a.x+12,a.y);
+      g.lineBetween(a.x,a.y-12,a.x,a.y-5);g.lineBetween(a.x,a.y+5,a.x,a.y+12);
+    }
+  }
+}
+
+try {
+  const parent = $('game');
+  new Phaser.Game({
+    type: Phaser.AUTO,
+    parent,
+    backgroundColor:'#141b20',
+    width:Math.max(1,parent.clientWidth),
+    height:Math.max(1,parent.clientHeight),
+    scale:{mode:Phaser.Scale.RESIZE,autoCenter:Phaser.Scale.CENTER_BOTH},
+    render:{antialias:true,roundPixels:false},
+    input:{keyboard:true,mouse:{preventDefaultWheel:false},touch:true},
+    scene:ArenaScene,
+    audio:{noAudio:true},
+    banner:false,
+  });
+} catch (error) {
+  $('loading').textContent='Unable to start the arena. Try refreshing or using a WebGL-capable browser.';
+  console.error(error);
+}

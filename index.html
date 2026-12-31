@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#11151b" />
+    <meta name="description" content="Project D3 — a geometric action RPG in development." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>Project D3 | Movement Lab</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="header">
+        <div class="brand"><span class="brand-dot"></span><span>PROJECT <strong>D3</strong></span></div>
+        <div class="header-right"><span class="status"><span></span> Local simulation</span><span class="version" id="version">v0.0.1</span></div>
+      </header>
+      <main>
+        <section class="titlebar">
+          <div><h1>Movement lab</h1><p>Phase 0 · Test arena</p></div>
+          <div class="actions"><button id="debug-toggle" type="button" aria-pressed="false">Debug</button><button id="reset" type="button">Reset position</button></div>
+        </section>
+        <div class="layout">
+          <section id="game-frame" aria-label="Movement test arena">
+            <div id="game" tabindex="0" aria-label="Game arena. Use WASD to move and mouse to aim. On touch devices, tap to move."></div>
+            <div id="loading" role="status">Loading arena…</div>
+            <div class="arena-top"><span><i></i> MOVEMENT LAB</span><span id="fps" aria-label="Frames per second">— FPS</span></div>
+            <div class="arena-bottom"><span id="coordinate">X 700 · Y 460</span><span id="input-status">READY</span></div>
+          </section>
+          <aside class="panel">
+            <section class="panel-section">
+              <h2>Controls</h2>
+              <div class="control"><div class="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></div><span>Move</span></div>
+              <div class="control"><kbd>Mouse</kbd><span>Aim</span></div>
+              <div class="control"><kbd>LMB</kbd><span>Primary input</span></div>
+              <div class="control"><kbd>RMB</kbd><span>Secondary input</span></div>
+              <p class="touch-note">Touch: tap or drag to move.</p>
+            </section>
+            <section class="panel-section">
+              <h2>Simulation</h2>
+              <div class="metric"><span>Tick rate</span><strong>60 Hz</strong></div>
+              <div class="metric"><span>Input</span><strong id="movement-status">Idle</strong></div>
+              <div class="metric"><span>Facing</span><strong id="facing">0°</strong></div>
+              <div class="metric"><span>Protocol</span><strong id="protocol">v1</strong></div>
+            </section>
+            <section class="panel-section last">
+              <h2>Test objectives</h2>
+              <ul><li>Movement and independent aiming</li><li>Solid terrain and boundary collision</li><li>Mouse input feedback</li><li>Responsive viewport</li></ul>
+              <p>Combat, accounts and multiplayer are not active yet.</p>
+            </section>
+          </aside>
+        </div>
+        <footer><a href="https://github.com/ToasterLurker/D3/blob/main/ROADMAP.md" target="_blank" rel="noopener noreferrer">Development roadmap</a><span>Phase 0 · Prototype</span></footer>
+      </main>
+    </div>
+    <script type="module" src="/src/client/main.ts"></script>
+  </body>
+</html>
