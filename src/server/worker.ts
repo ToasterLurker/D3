@@ -1,3 +1,6 @@
+import { ARENA } from '../shared/arena.ts';
+import { roomRift, riftGeometry } from '../shared/rift.ts';
+import { canOccupy } from '../shared/simulation.ts';
 import { DurableObject } from 'cloudflare:workers';
 import { PartyBook, HUB, PALETTE, moveAuthoritative } from '../shared/multiplayer.ts';
 import type { Profile, Presence, PartyData, WorldView } from '../shared/multiplayer.ts';
@@ -10,7 +13,7 @@ import type { TickBudget } from '../shared/prediction.ts';
 import { DEFAULT_LOADOUT, validLoadout, normalizeLoadout, blockMask } from '../shared/combat-data.ts';
 import type { Loadout } from '../shared/combat-data.ts';
 import { movementFactor } from '../shared/status.ts';
-import { newBattle, addCombatant, advanceBattle, combatInput, combatView } from '../shared/combat.ts';
+import { newRiftBattle, addCombatant, advanceBattle, combatInput, combatView } from '../shared/combat.ts';
 import type { Battle } from '../shared/combat.ts';
 interface Env { WORLD:DurableObjectNamespace<GameWorld>; ASSETS:Fetcher }
 interface Connection { profile:Profile; room:string; position:PlayerState; seq:number; lastAt:number; previous:InputFrame|null; commandAt:number; loadout?:Loadout; mode?:'legacy'|'batch'; budget?:TickBudget; packets?:{at:number;credit:number}; ws:WebSocket }
@@ -22,7 +25,7 @@ export default {
   async fetch(req:Request,env:Env):Promise<Response>{
     const url=new URL(req.url);
     if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);
-    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:2,version:'0.2.9'});
+    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:3,version:'0.3.0'});
     if(!((url.pathname==='/api/session'&&req.method==='POST')||(url.pathname==='/api/socket'&&req.method==='GET'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')))return json({error:'Not found'},404);
     if(req.headers.get('Origin')!==url.origin)return json({error:'Origin rejected'},403);
     return env.WORLD.get(env.WORLD.idFromName('phase-one-world')).fetch(req);
@@ -45,14 +48,17 @@ export class GameWorld extends DurableObject<Env>{
       for(const c of this.connected.values())if(c.room!==HUB)await this.ensureBattle(c);
     });
   }
-  private async ensureBattle(c:Connection){
+  private async ensureBattle(c:Connection,fresh=false){
     let entry=this.battles.get(c.room);
     if(!entry){
       const stored=await this.ctx.storage.get<Battle>('battle:'+c.room);
       const now=Date.now();
-      entry={battle:stored??newBattle(this.book.party(c.profile.id)?.members.length??1),lastAt:now,sentAt:0,savedAt:now};
+      entry={battle:stored??newRiftBattle(roomRift(c.room),this.book.party(c.profile.id)?.members.length??1),lastAt:now,sentAt:0,savedAt:now};
       this.battles.set(c.room,entry);
+      if(!stored)await this.ctx.storage.put('battle:'+c.room,entry.battle);
     }
+    const map=riftGeometry(entry.battle.rift);
+    if(fresh||!canOccupy(c.position.x,c.position.y,ARENA.radius,map))c.position=createPlayer(map);
     const p=addCombatant(entry.battle,c.profile.id,c.loadout??DEFAULT_LOADOUT);
     if(!c.position.dodge)c.position=combatPosition(c.position,p.loadout.stats.dex,blockMask(p.loadout));
     c.position.blockMask=blockMask(p.loadout);c.position.blocking=false;p.blocking=false;c.position.moveFactor=movementFactor(p.statuses,entry.battle.time);
@@ -148,7 +154,7 @@ export class GameWorld extends DurableObject<Env>{
       const p=this.book.party(c.profile.id);
       const party=p?{...p,people:await Promise.all(p.members.map(async id=>({...await this.profile(id),online:this.connected.has(id),room:this.connected.get(id)?.room??'offline'})))}:null;
       const invites=await Promise.all(this.book.data.invites.filter(i=>i.to===c.profile.id&&i.expires>Date.now()).map(async i=>({party:i.party,from:await this.profile(i.from)})));
-      const message:WorldView={type:'world',loadout:c.loadout??DEFAULT_LOADOUT,self:c.profile,room:c.room,players:all.filter(a=>a.room===c.room).map(a=>this.presence(a)),hub:c.room===HUB?all.filter(a=>a.room===HUB).map(a=>a.profile):[],party,invites};
+      const message:WorldView={type:'world',rift:this.battles.get(c.room)?.battle.rift,loadout:c.loadout??DEFAULT_LOADOUT,self:c.profile,room:c.room,players:all.filter(a=>a.room===c.room).map(a=>this.presence(a)),hub:c.room===HUB?all.filter(a=>a.room===HUB).map(a=>a.profile):[],party,invites};
       this.send(c,message);
     }
     for(const room of new Set(all.map(c=>c.room)))if(room!==HUB)this.sendBattle(room,Date.now(),true);
@@ -158,7 +164,7 @@ export class GameWorld extends DurableObject<Env>{
     const previousRoom=c?.room;
     if(previousRoom&&previousRoom!==HUB)this.advanceRoom(previousRoom,Date.now());
     let position=createPlayer();
-    if(c){c.room=room;c.position=position;c.previous=null;c.lastAt=Date.now();if(room!==HUB)await this.ensureBattle(c);position=c.position;this.attach(c);}
+    if(c){c.room=room;c.position=position;c.previous=null;c.lastAt=Date.now();if(room!==HUB)await this.ensureBattle(c,true);position=c.position;this.attach(c);}
     await this.ctx.storage.put('location:'+id,{room,position});
     if(previousRoom&&previousRoom!==HUB)await this.saveBattle(previousRoom,true);
   }
@@ -188,7 +194,7 @@ export class GameWorld extends DurableObject<Env>{
       c.mode='batch';
       const entry=c.room!==HUB?this.advanceRoom(c.room,now):null;
       const combatant=entry?.battle.players[c.profile.id];
-      const result=applyInputBatch(c.position,m.frames,c.budget??initialBudget(now),now,entry&&combatant?(position,frame,previous)=>combatInput(entry.battle,{id:c.profile.id,position},combatant,frame,previous,[{id:c.profile.id,position},...this.occupants(c.room).filter(other=>other!==c).map(other=>({id:other.profile.id,position:other.position}))]):undefined);
+      const result=applyInputBatch(c.position,m.frames,c.budget??initialBudget(now),now,entry&&combatant?(position,frame,previous)=>combatInput(entry.battle,{id:c.profile.id,position},combatant,frame,previous,[{id:c.profile.id,position},...this.occupants(c.room).filter(other=>other!==c).map(other=>({id:other.profile.id,position:other.position}))]):undefined,riftGeometry(entry?.battle.rift));
       c.position=result.state;c.budget=result.budget;
       // Acknowledge every received tick, including ticks denied by the server speed budget.
       c.seq=m.frames[m.frames.length-1].sequence;c.lastAt=now;this.attach(c);
@@ -204,7 +210,7 @@ export class GameWorld extends DurableObject<Env>{
       if(now-c.lastAt<35)return;
       c.mode='legacy';
       if(c.room!==HUB)this.advanceRoom(c.room,now);
-      c.position=moveAuthoritative(c.position,{...m.frame,actions:0,moveX:c.previous?.moveX??0,moveY:c.previous?.moveY??0},now-c.lastAt);
+      c.position=moveAuthoritative(c.position,{...m.frame,actions:0,moveX:c.previous?.moveX??0,moveY:c.previous?.moveY??0},now-c.lastAt,riftGeometry(this.battles.get(c.room)?.battle.rift));
       c.seq=m.frame.sequence;c.lastAt=now;c.previous=m.frame;this.attach(c);
       for(const other of this.connected.values())if(other.room===c.room)this.send(other,{type:'position',player:this.presence(c),sequence:c.seq,room:c.room});
       if(c.room!==HUB){this.sendBattle(c.room,now);await this.saveBattle(c.room);}

@@ -31,6 +31,7 @@ Multiplayer is a requirement, not a retrofit. Solo is a one-player session. Buil
 **Exit:** Solo and party can fight a test encounter with consistent server results, responsive controls, readable telegraphs, and mechanically distinct melee/ranged/magic attacks.
 
 ### Phase 3 — Rift engine & procedural world
+- v0.3.0 foundation: Phase 2 playtest accepted by owner. New instances use versioned per-room seeds and a connected 3×2 crypt layout with rotating corner obstacle templates, independent seeded placement of the existing enemy roster, safe entry and reserved boss chambers. Server and client share geometry; active legacy encounters keep their saved arena. Enemy aggro requires nearby line of sight or damage. First pass still requires clearing the full roster before the boss; progress thresholds, procedural pack composition, additional environments, challenge timer, tiers and portal are pending.
 - Seeded modular terrain generation, compatible chunk edges and rotations, connectivity validation, collision and independent enemy placement; crypt tiles first, then open terrain chunks.
 - Random environment from eligible pool on each rift. No routine room locks; boss arena/event/guarded treasure exceptions as designed; enemies may be grouped or bypassed.
 - Standard untimed and Challenge timed rifts; shared kill-progress meter, boss, completion/return portal, tier unlocks, keys at high tier, party scaling, late joins.

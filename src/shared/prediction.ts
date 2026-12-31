@@ -1,3 +1,5 @@
+import { ARENA } from './arena.ts';
+import type { ArenaGeometry } from './arena.ts';
 import { FIXED_DT, isInputFrame } from './protocol.ts';
 import type { InputFrame } from './protocol.ts';
 import { stepPlayer } from './simulation.ts';
@@ -11,13 +13,13 @@ export interface TickBudget { at:number; credit:number }
 export function initialBudget(now:number):TickBudget{return {at:now,credit:INITIAL_CREDIT};}
 
 /** Authoritative 60Hz tick allowance, replenished only by the server clock. */
-export function applyInputBatch(position:PlayerState,frames:readonly InputFrame[],budget:TickBudget,now:number,onTick?:(next:PlayerState,frame:InputFrame,previous:PlayerState)=>void){
+export function applyInputBatch(position:PlayerState,frames:readonly InputFrame[],budget:TickBudget,now:number,onTick?:(next:PlayerState,frame:InputFrame,previous:PlayerState)=>void,arena:ArenaGeometry=ARENA){
   const elapsed=Math.max(0,now-budget.at);
   let credit=Math.min(MAX_CREDIT,budget.credit+elapsed/1000/FIXED_DT);
   let state=position,applied=0;
   for(const frame of frames){
     if(credit+1e-8<1)break;
-    const previous=state;state=stepPlayer(state,frame,FIXED_DT);onTick?.(state,frame,previous);credit=Math.max(0,credit-1);applied++;
+    const previous=state;state=stepPlayer(state,frame,FIXED_DT,arena);onTick?.(state,frame,previous);credit=Math.max(0,credit-1);applied++;
   }
   return {state,applied,budget:{at:Math.max(now,budget.at),credit}};
 }
@@ -40,11 +42,11 @@ export class PredictionHistory {
     // Limit memory during extreme connection stalls; older server acks may briefly correct.
     if(this.pending.length>180)this.pending.shift();
   }
-  reconcile(authoritative:PlayerState,sequence:number):PlayerState|null{
+  reconcile(authoritative:PlayerState,sequence:number,arena:ArenaGeometry=ARENA):PlayerState|null{
     if(sequence<=this.acknowledged)return null;
     this.acknowledged=sequence;
     this.pending=this.pending.filter(f=>f.sequence>sequence);
-    return this.pending.reduce((state,frame)=>stepPlayer(state,frame,FIXED_DT),{...authoritative});
+    return this.pending.reduce((state,frame)=>stepPlayer(state,frame,FIXED_DT,arena),{...authoritative});
   }
   clear(){this.pending=[];this.acknowledged=-1;}
 }

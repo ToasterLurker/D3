@@ -1,4 +1,7 @@
 import { ARENA } from './arena.ts';
+import type { ArenaGeometry } from './arena.ts';
+import { generateRift, riftGeometry, seededRandom, RIFT_RULES } from './rift.ts';
+import type { RiftDescriptor } from './rift.ts';
 import { canOccupy, combatPosition, createPlayer } from './simulation.ts';
 import type { PlayerState } from './simulation.ts';
 import { Action } from './protocol.ts';
@@ -20,7 +23,7 @@ export interface EnemyTraits {inner?:BaseEnemy;tier?:number;element?:Damage;elit
 export type Shape='cone'|'circle'|'line';
 export interface Area {shape:Shape;x:number;y:number;angle:number;range:number;width:number}
 export interface Telegraph extends Area {start:number;growEnd:number;hitAt:number;damage:number;healing:boolean;parryable:boolean;status?:'poison';element?:Damage;projectile?:boolean;statusChance?:number;statusOnly?:Damage;control?:ControlEffect}
-export interface Enemy extends EnemyTraits {statuses?:StatusState;id:string;kind:EnemyKind;eliteNextAt?:number;barrierUntil?:number;frenzy?:number;lastEngaged?:number;phase?:{x:number;y:number;start:number;hitAt:number};x:number;y:number;hp:number;maxHp:number;radius:number;angle:number;nextAt:number;stunUntil:number;rootUntil?:number;staggerImmuneUntil?:number;slowUntil:number;poisonUntil:number;poisonNext:number;attack:Telegraph|null;waypoint?:{x:number;y:number};pathAt:number;turn:number}
+export interface Enemy extends EnemyTraits {engaged?:boolean;statuses?:StatusState;id:string;kind:EnemyKind;eliteNextAt?:number;barrierUntil?:number;frenzy?:number;lastEngaged?:number;phase?:{x:number;y:number;start:number;hitAt:number};x:number;y:number;hp:number;maxHp:number;radius:number;angle:number;nextAt:number;stunUntil:number;rootUntil?:number;staggerImmuneUntil?:number;slowUntil:number;poisonUntil:number;poisonNext:number;attack:Telegraph|null;waypoint?:{x:number;y:number};pathAt:number;turn:number}
 export interface Channel {kind:'laser'|'whirlwind';slot:number;start:number;until:number;next:number}
 export interface Volley {slot:number;remaining:number;next:number}
 export interface Combatant {stunUntil?:number;rootUntil?:number;statuses?:StatusState;channel?:Channel;volley?:Volley;id:string;loadout:Loadout;hp:number;maxHp:number;resource:number;maxResource:number;ready:number[];parryUntil:number;blocking?:boolean;lastParryableHitAt?:number;guardUntil:number;dodgeUntil:number;potionAt:number;reloadUntil:number;lastCombat:number;poisonUntil:number;poisonNext:number;deadAt:number|null;interact:boolean;interactAt:number;revive:number;actions:number}
@@ -28,9 +31,9 @@ export interface Projectile {id:number;x:number;y:number;angle:number;speed:numb
 export type EffectKind='control'|'summon'|'teleport'|'barrier'|'immune'|'chain'|'swing'|'shot'|'burst'|'line'|'guard'|'parry'|'parried'|'blocked'|'parryFailed'|'dodge'|'hit'|'heal'|'enemyHit'|'death'|'evade'|'reload'|'revive';
 export interface CombatEvent {id:number;t:number;kind:EffectKind;x:number;y:number;angle?:number;range?:number;width?:number;shape?:Shape;element?:Damage;actor?:string;target?:string;amount?:number;slot?:number;sequence?:number;parryFailure?:'early'|'late'|'missed';targetX?:number;targetY?:number;controlKind?:ControlKind}
 export interface EliteHazard extends Telegraph {sourceId:string}
-export interface Battle {hazards?:EliteHazard[];time:number;enemies:Enemy[];players:Record<string,Combatant>;projectiles:Projectile[];events:CombatEvent[];nextId:number;bossSpawned:boolean;complete:boolean;scale:number;seed:number}
+export interface Battle {rift?:RiftDescriptor;hazards?:EliteHazard[];time:number;enemies:Enemy[];players:Record<string,Combatant>;projectiles:Projectile[];events:CombatEvent[];nextId:number;bossSpawned:boolean;complete:boolean;scale:number;seed:number}
 export interface Actor {id:string;position:PlayerState}
-export interface CombatView {hazards?:EliteHazard[];type:'combat';room:string;time:number;enemies:Enemy[];players:Combatant[];projectiles:Projectile[];events:CombatEvent[];bossSpawned:boolean;complete:boolean}
+export interface CombatView {rift?:RiftDescriptor;hazards?:EliteHazard[];type:'combat';room:string;time:number;enemies:Enemy[];players:Combatant[];projectiles:Projectile[];events:CombatEvent[];bossSpawned:boolean;complete:boolean}
 const ENEMIES:Record<EnemyKind,{hp:number;radius:number;speed:number;range:number;damage:number;wait:number}>={
  swarmer:{hp:50,radius:13,speed:128,range:44,damage:9,wait:750},
  archer:{hp:60,radius:16,speed:82,range:260,damage:13,wait:1600},
@@ -60,6 +63,25 @@ export function newBattle(partySize=1):Battle{
  const scale=1+.5*(Math.min(4,Math.max(1,partySize))-1);
  return {time:0,hazards:[],enemies:[enemy('swarmer-1','swarmer',530,360,scale),enemy('swarmer-2','swarmer',870,560,scale),enemy('swarmer-3','swarmer',520,565,scale,0,{modifier:'volatile'}),enemy('archer-1','archer',980,365,scale,0,{modifier:'vampiric',control:{kind:'root',chance:.20}}),enemy('ranged-swarmer','swarmer',1010,560,scale,0,{inner:'archer',tier:2,modifier:'frenzied'}),enemy('magic-archer','archer',920,475,scale,0,{element:'arcane',modifier:'shielded',statusChance:.25}),enemy('melee-archer','archer',610,580,scale,0,{inner:'swarmer',element:'fire',statusChance:.25,modifier:'phasewalker'}),enemy('soldier-1','soldier',580,300,scale,0,{modifier:'summoner',control:{kind:'stun',chance:.15}}),enemy('brute-1','brute',820,275,scale,0,{modifier:'mending',control:{kind:'knockback',chance:.35}}),enemy('ranged-brute','brute',1050,760,scale,0,{inner:'archer'}),enemy('slamming-soldier','soldier',820,660,scale,0,{inner:'brute',element:'frost',statusChance:.25,defenses:{frost:50},modifier:'frostbound'})],players:{},projectiles:[],events:[],nextId:1,bossSpawned:false,complete:false,scale,seed:1337};
 }
+
+export function newRiftBattle(rift:RiftDescriptor,partySize=1):Battle{
+ const b=newBattle(partySize),map=generateRift(rift),rand=seededRandom(rift.seed^0x517e12);
+ b.rift=rift;b.seed=rift.seed;
+ const rooms=map.chunks.filter(c=>c.id!==map.spawnChunk&&c.id!==map.bossChunk);
+ // Terrain and encounter placement use independent random streams.
+ const roster=b.enemies.slice();
+ for(let i=roster.length-1;i>0;i--){const j=Math.floor(rand()*(i+1));[roster[i],roster[j]]=[roster[j],roster[i]];}
+ const offsets=[{x:0,y:-78},{x:78,y:0},{x:0,y:78},{x:-78,y:0}];
+ roster.forEach((e,i)=>{
+  const room=rooms[i%rooms.length],offset=offsets[Math.floor(i/rooms.length)];
+  e.x=room.center.x+offset.x;e.y=room.center.y+offset.y;
+ });
+ b.enemies=roster;return b;
+}
+const terrain=(b:Battle)=>riftGeometry(b.rift);
+const battleClear=(b:Battle,a:{x:number;y:number},c:{x:number;y:number},r=2)=>segmentClear(a,c,r,terrain(b));
+const battleOccupy=(b:Battle,x:number,y:number,r:number)=>canOccupy(x,y,r,terrain(b));
+
 export function makeCombatant(id:string,loadout:Loadout):Combatant{
  const hp=maxHealth(loadout.stats),max=maxResource(loadout);
  return {id,loadout,hp,maxHp:hp,resource:loadout.kit==='warrior'?0:max,maxResource:max,ready:[0,0,0,0,0,0],parryUntil:0,guardUntil:0,dodgeUntil:0,potionAt:0,reloadUntil:0,lastCombat:0,poisonUntil:0,poisonNext:0,deadAt:null,interact:false,interactAt:0,revive:0,actions:0};
@@ -75,18 +97,18 @@ export function areaContains(a:Area,p:{x:number;y:number},radius=0){
  const along=dx*Math.cos(a.angle)+dy*Math.sin(a.angle),cross=-dx*Math.sin(a.angle)+dy*Math.cos(a.angle);
  return along>=-radius&&along<=a.range+radius&&Math.abs(cross)<=a.width+radius;
 }
-export function segmentClear(a:{x:number;y:number},b:{x:number;y:number},radius=2){
- const n=Math.max(1,Math.ceil(distance(a,b)/10));for(let i=1;i<=n;i++)if(!canOccupy(a.x+(b.x-a.x)*i/n,a.y+(b.y-a.y)*i/n,radius))return false;return true;
+export function segmentClear(a:{x:number;y:number},b:{x:number;y:number},radius=2,arena:ArenaGeometry=ARENA){
+ const n=Math.max(1,Math.ceil(distance(a,b)/10));for(let i=1;i<=n;i++)if(!canOccupy(a.x+(b.x-a.x)*i/n,a.y+(b.y-a.y)*i/n,radius,arena))return false;return true;
 }
 // Static grid route fallback; recomputed only when a direct path is blocked.
-export function nextWaypoint(from:{x:number;y:number},to:{x:number;y:number},radius:number){
- const size=44,cols=Math.floor(ARENA.width/size),rows=Math.floor(ARENA.height/size);
+export function nextWaypoint(from:{x:number;y:number},to:{x:number;y:number},radius:number,arena:ArenaGeometry=ARENA){
+ const size=44,cols=Math.floor(arena.width/size),rows=Math.floor(arena.height/size);
  const pos=(i:number)=>({x:(i%cols+.5)*size,y:(Math.floor(i/cols)+.5)*size});
  const nearest=(p:{x:number;y:number})=>{
   let best=-1,dist=Infinity;const cx=Math.floor(p.x/size),cy=Math.floor(p.y/size);
   for(let y=Math.max(0,cy-2);y<=Math.min(rows-1,cy+2);y++)for(let x=Math.max(0,cx-2);x<=Math.min(cols-1,cx+2);x++){
    const i=y*cols+x,t=pos(i),d=distance(p,t);
-   if(d<dist&&canOccupy(t.x,t.y,radius)&&segmentClear(p,t,radius)){best=i;dist=d;}
+   if(d<dist&&canOccupy(t.x,t.y,radius,arena)&&segmentClear(p,t,radius,arena)){best=i;dist=d;}
   }return best;
  };
  const start=nearest(from),target=nearest(to);if(start<0||target<0)return from;
@@ -97,7 +119,7 @@ export function nextWaypoint(from:{x:number;y:number},to:{x:number;y:number},rad
   const x=i%cols,y=Math.floor(i/cols);
   for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){
    const nx=x+dx,ny=y+dy;if(nx<0||ny<0||nx>=cols||ny>=rows)continue;
-   const j=ny*cols+nx,p=pos(j);if(seen.has(j)||!canOccupy(p.x,p.y,radius)||!segmentClear(pos(i),p,radius))continue;
+   const j=ny*cols+nx,p=pos(j);if(seen.has(j)||!canOccupy(p.x,p.y,radius,arena)||!segmentClear(pos(i),p,radius,arena))continue;
    seen.set(j,i);queue.push(j);
   }
  }
@@ -108,18 +130,19 @@ export function nextWaypoint(from:{x:number;y:number},to:{x:number;y:number},rad
 function moveEnemy(b:Battle,e:Enemy,target:{x:number;y:number},dt:number,retreat=false){
  if((e.rootUntil??0)>b.time)return;
  let goal=target;
- if(!retreat&&!segmentClear(e,target,e.radius)){
-  if(b.time>=e.pathAt||!e.waypoint||distance(e,e.waypoint)<8){e.waypoint=nextWaypoint(e,target,e.radius);e.pathAt=b.time+420;}
+ if(!retreat&&!battleClear(b,e,target,e.radius)){
+  if(b.time>=e.pathAt||!e.waypoint||distance(e,e.waypoint)<8){e.waypoint=nextWaypoint(e,target,e.radius,terrain(b));e.pathAt=b.time+420;}
   goal=e.waypoint??e;
  }
  const a=Math.atan2(goal.y-e.y,goal.x-e.x)+(retreat?Math.PI:0),speed=enemyStats(e).speed*Math.min(e.slowUntil>b.time?.47:1,movementFactor(e.statuses,b.time)),step=Math.min(speed*dt/1000,retreat?Infinity:distance(e,goal));
  for(const off of [0,.6,-.6,1.2,-1.2,1.8,-1.8]){
   const x=e.x+Math.cos(a+off)*step,y=e.y+Math.sin(a+off)*step;
-  if(canOccupy(x,y,e.radius)&&!b.enemies.some(o=>o!==e&&o.hp>0&&Math.hypot(x-o.x,y-o.y)<(o.radius+e.radius)*.70)){e.x=x;e.y=y;return;}
+  if(battleOccupy(b,x,y,e.radius)&&!b.enemies.some(o=>o!==e&&o.hp>0&&Math.hypot(x-o.x,y-o.y)<(o.radius+e.radius)*.70)){e.x=x;e.y=y;return;}
  }
 }
 function hurtEnemy(b:Battle,e:Enemy,n:number,owner:string,element:Damage,slow=false,poison=false,chance=0,dot=false){
  if(e.hp<=0)return false;
+ e.engaged=true;
  const damage=Math.min(e.hp,Math.max(1,Math.round(n*defenseFactor(e.defenses,element)*damageFactor(e.statuses,b.time)*eliteShieldFactor(e,b.time,dot))));e.hp-=damage;
  if(slow&&!statusImmune(e.defenses,'frost'))e.slowUntil=b.time+2300;
  if(poison&&!statusImmune(e.defenses,'poison')){e.poisonUntil=b.time+2700;e.poisonNext=b.time+600;}
@@ -150,7 +173,7 @@ function enemyDeath(b:Battle,e:Enemy){
 function freeSpot(b:Battle,center:{x:number;y:number},radius:number,offset:number,actors:Actor[],ignore?:string){
  for(let ring=0;ring<3;ring++)for(let i=0;i<12;i++){
   const angle=i*Math.PI/6,dist=offset+ring*24,x=center.x+Math.cos(angle)*dist,y=center.y+Math.sin(angle)*dist;
-  if(!canOccupy(x,y,radius)||b.enemies.some(o=>o.id!==ignore&&o.hp>0&&distance(o,{x,y})<o.radius+radius+5)||actors.some(a=>b.players[a.id]?.hp>0&&distance(a.position,{x,y})<ARENA.radius+radius+8))continue;
+  if(!battleOccupy(b,x,y,radius)||b.enemies.some(o=>o.id!==ignore&&o.hp>0&&distance(o,{x,y})<o.radius+radius+5)||actors.some(a=>b.players[a.id]?.hp>0&&distance(a.position,{x,y})<ARENA.radius+radius+8))continue;
   return {x,y};
  }
  return null;
@@ -206,7 +229,7 @@ function enemyControl(b:Battle,e:Enemy,kind:ControlKind,origin:{x:number;y:numbe
  else{
   const bodies:Body[]=b.enemies.filter(o=>o!==e&&o.hp>0);
   for(const a of actors)if(b.players[a.id]?.hp>0)bodies.push({...a.position,radius:ARENA.radius});
-  const pos=pushAway(e,origin,bodies,canOccupy,e.angle);
+  const pos=pushAway(e,origin,bodies,(x,y,r)=>battleOccupy(b,x,y,r),e.angle);
   if(pos.x!==e.x||pos.y!==e.y){e.x=pos.x;e.y=pos.y;e.attack=null;e.phase=undefined;e.waypoint=undefined;e.pathAt=0;}
  }
  // Successful parry already has its own feedback.
@@ -226,7 +249,7 @@ function playerControl(b:Battle,a:Actor,p:Combatant,kind:ControlKind,origin:{x:n
  else{
   const bodies:Body[]=b.enemies.filter(e=>e.hp>0);
   for(const other of actors)if(other.id!==a.id&&b.players[other.id]?.hp>0)bodies.push({...other.position,radius:ARENA.radius});
-  const pos=pushAway({...a.position,radius:ARENA.radius},origin,bodies,canOccupy,a.position.angle);
+  const pos=pushAway({...a.position,radius:ARENA.radius},origin,bodies,(x,y,r)=>battleOccupy(b,x,y,r),a.position.angle);
   if(pos.x!==a.position.x||pos.y!==a.position.y){Object.assign(a.position,pos);if(p.channel?.kind==='laser')p.channel=undefined;p.interact=false;}
  }
  syncPlayerControl(b,a,p);emit(b,{kind:'control',x:a.position.x,y:a.position.y,target:a.id,controlKind:kind});
@@ -270,7 +293,7 @@ function enemyHits(b:Battle,targets:Enemy[],damage:number,owner:string,element:D
   }
  }
  for(const {e,radius} of origins)for(const next of b.enemies){
-  if(next.hp<=0||visited.has(next.id)||distance(e,next)>radius||!segmentClear(e,next))continue;
+  if(next.hp<=0||visited.has(next.id)||distance(e,next)>radius||!battleClear(b,e,next))continue;
   visited.add(next.id);
   emit(b,{kind:'chain',x:e.x,y:e.y,targetX:next.x,targetY:next.y,element:'lightning',actor:owner,target:next.id});
   hurtEnemy(b,next,damage*CONDUIT_DAMAGE,owner,'lightning');
@@ -286,7 +309,7 @@ function playerHits(b:Battle,targets:Actor[],actors:Actor[],damage:number,attack
   }
  }
  for(const {a,radius} of origins)for(const next of actors){
-  if(!b.players[next.id]?.hp||visited.has(next.id)||distance(a.position,next.position)>radius||!segmentClear(a.position,next.position))continue;
+  if(!b.players[next.id]?.hp||visited.has(next.id)||distance(a.position,next.position)>radius||!battleClear(b,a.position,next.position))continue;
   visited.add(next.id);
   emit(b,{kind:'chain',x:a.position.x,y:a.position.y,targetX:next.position.x,targetY:next.position.y,element:'lightning',actor:attacker?.id,target:next.id});
   hurtPlayer(b,next,b.players[next.id],damage*CONDUIT_DAMAGE,attacker,false,undefined,b.time,'lightning');
@@ -317,7 +340,7 @@ function windup(b:Battle,e:Enemy,target:Actor|null,ally?:Enemy):Telegraph{
 function triggerEnemy(b:Battle,e:Enemy,a:Telegraph,actors:Actor[]){
  if(a.statusOnly){
   emit(b,{kind:'enemyHit',x:a.x,y:a.y,angle:a.angle,range:a.range,width:a.width,shape:a.shape,element:a.statusOnly});
-  for(const actor of actors){const p=b.players[actor.id];if(!p||p.hp<=0||!areaContains(a,actor.position,ARENA.radius)||!segmentClear(e,actor.position))continue;
+  for(const actor of actors){const p=b.players[actor.id];if(!p||p.hp<=0||!areaContains(a,actor.position,ARENA.radius)||!battleClear(b,e,actor.position))continue;
    if(p.dodgeUntil>b.time){emit(b,{kind:'evade',x:actor.position.x,y:actor.position.y,target:actor.id});continue;}
    if(statusImmune(p.loadout.defenses,a.statusOnly)){emit(b,{kind:'immune',x:actor.position.x,y:actor.position.y,target:actor.id,element:a.statusOnly});continue;}
    applyStatus(p.statuses??={},STATUS_FOR[a.statusOnly],b.time,0,e.id);actor.position.moveFactor=movementFactor(p.statuses,b.time);
@@ -328,18 +351,18 @@ function triggerEnemy(b:Battle,e:Enemy,a:Telegraph,actors:Actor[]){
   if(b.projectiles.length<180){
    const distance=e.radius+5;
    const x=e.x+Math.cos(a.angle)*distance,y=e.y+Math.sin(a.angle)*distance;
-   if(canOccupy(x,y,4))b.projectiles.push({id:b.nextId++,x,y,angle:a.angle,speed:420,remaining:a.range-distance,damage:a.damage,element:a.element??'physical',owner:e.id,radius:4,slow:false,poison:false,hostile:true,statusChance:a.statusChance,control:a.control});
+   if(battleOccupy(b,x,y,4))b.projectiles.push({id:b.nextId++,x,y,angle:a.angle,speed:420,remaining:a.range-distance,damage:a.damage,element:a.element??'physical',owner:e.id,radius:4,slow:false,poison:false,hostile:true,statusChance:a.statusChance,control:a.control});
   }
   emit(b,{kind:'shot',x:e.x,y:e.y,angle:a.angle,element:a.element??'physical',actor:e.id});
   return;
  }
  emit(b,{kind:'enemyHit',x:a.x,y:a.y,angle:a.angle,range:a.range,width:a.width,shape:a.shape,element:a.healing?'frost':a.element??(a.status?'poison':'fire')});
  if(a.healing){for(const ally of b.enemies)if(ally.hp>0&&areaContains(a,ally,ally.radius)){const n=Math.min(ally.maxHp-ally.hp,Math.round(19*b.scale));if(n>0){ally.hp+=n;emit(b,{kind:'heal',x:ally.x,y:ally.y,amount:n,target:ally.id});}}}
- else playerHits(b,actors.filter(actor=>b.players[actor.id]?.hp>0&&areaContains(a,actor.position,ARENA.radius)&&(a.shape==='circle'||segmentClear(e,actor.position))),actors,a.damage,e,a.element??(a.status?'poison':'physical'),a.statusChance,a.parryable,a.status,a.hitAt,a.control,a);
+ else playerHits(b,actors.filter(actor=>b.players[actor.id]?.hp>0&&areaContains(a,actor.position,ARENA.radius)&&((a.shape==='circle'&&!b.rift)||battleClear(b,a.shape==='circle'?a:e,actor.position))),actors,a.damage,e,a.element??(a.status?'poison':'physical'),a.statusChance,a.parryable,a.status,a.hitAt,a.control,a);
 }
 function restore(b:Battle,a:Actor,p:Combatant,checkpoint:boolean){
  p.stunUntil=0;p.rootUntil=0;p.statuses=undefined;p.channel=undefined;p.volley=undefined;p.hp=Math.round(p.maxHp*(checkpoint?1:.55));p.deadAt=null;p.parryUntil=0;p.blocking=false;p.lastParryableHitAt=undefined;p.poisonUntil=0;p.revive=0;p.interact=false;
- const next=combatPosition(checkpoint?createPlayer():a.position,p.loadout.stats.dex,blockMask(p.loadout));Object.assign(a.position,next);
+ const next=combatPosition(checkpoint?createPlayer(terrain(b)):a.position,p.loadout.stats.dex,blockMask(p.loadout));Object.assign(a.position,next);
  emit(b,{kind:'revive',x:a.position.x,y:a.position.y,target:a.id});
 }
 function clearImmune(s:StatusState|undefined,defenses:Defenses|undefined){
@@ -386,7 +409,7 @@ function updateRoom(b:Battle,actors:Actor[],dt:number){
   tickStatuses(e.statuses,b.time,(k,st)=>hurtEnemy(b,e,st.damage,st.owner,STATUS_ELEMENT[k],false,false,0,true));if(e.hp<=0)continue;
   if(e.stunUntil>b.time){e.attack=null;e.phase=undefined;continue;}
   const targets=alive.filter(a=>b.players[a.id].hp>0).sort((x,y)=>distance(e,x.position)-distance(e,y.position));
-  const target=targets[0];if(eliteTick(b,e,target,actors))continue;
+  const target=targets[0];if(b.rift&&!e.engaged){if(!target||distance(e,target.position)>RIFT_RULES.engageRadius||!battleClear(b,e,target.position))continue;e.engaged=true;}if(eliteTick(b,e,target,actors))continue;
   if(e.attack){
    if(b.time>=e.attack.hitAt){const a=e.attack;e.attack=null;e.nextAt=b.time+Math.round(enemyStats(e).wait/enemyAttackFactor(e,b.time));triggerEnemy(b,e,a,actors);}
    continue;
@@ -402,7 +425,7 @@ function updateRoom(b:Battle,actors:Actor[],dt:number){
    else if(!ally&&d>72)moveEnemy(b,e,target.position,dt);else if(ally&&d<115)moveEnemy(b,e,target.position,dt,true);
    continue;
   }
-  if(d<=s.range&&b.time>=e.nextAt&&(e.kind==='caster'||segmentClear(e,target.position))){e.attack=windup(b,e,target);continue;}
+  if(d<=s.range&&b.time>=e.nextAt&&(e.kind==='caster'||battleClear(b,e,target.position))){e.attack=windup(b,e,target);continue;}
   if((behavior==='archer'||behavior==='shooter'||behavior==='caster')&&d<135)moveEnemy(b,e,target.position,dt,true);
   else if(d>s.range*.85)moveEnemy(b,e,target.position,dt);
  }
@@ -410,7 +433,7 @@ function updateRoom(b:Battle,actors:Actor[],dt:number){
  for(const actor of actors){
   const p=b.players[actor.id];if(!p||!p.parryUntil||p.parryUntil>b.time)continue;
   const started=p.parryUntil-PARRY_WINDOW;
-  const upcoming=b.enemies.some(e=>e.hp>0&&e.attack&&e.attack.parryable&&!e.attack.healing&&e.attack.hitAt>p.parryUntil&&areaContains(e.attack,actor.position,ARENA.radius)&&(e.attack.shape==='circle'||segmentClear(e,actor.position)));
+  const upcoming=b.enemies.some(e=>e.hp>0&&e.attack&&e.attack.parryable&&!e.attack.healing&&e.attack.hitAt>p.parryUntil&&areaContains(e.attack,actor.position,ARENA.radius)&&((e.attack.shape==='circle'&&!b.rift)||battleClear(b,e.attack.shape==='circle'?e.attack:e,actor.position)));
   const recent=p.lastParryableHitAt;
   const late=recent!==undefined&&recent<=started&&started-recent<=350;
   const earlyHit=recent!==undefined&&recent>p.parryUntil&&recent<=b.time;
@@ -422,7 +445,7 @@ function updateRoom(b:Battle,actors:Actor[],dt:number){
   while(remaining>0&&p.remaining>0){
    const step=Math.min(8,remaining);remaining-=step;p.remaining-=step;
    p.x+=Math.cos(p.angle)*step;p.y+=Math.sin(p.angle)*step;
-   if(!canOccupy(p.x,p.y,p.radius)){p.x-=Math.cos(p.angle)*step;p.y-=Math.sin(p.angle)*step;p.remaining=0;break;}
+   if(!battleOccupy(b,p.x,p.y,p.radius)){p.x-=Math.cos(p.angle)*step;p.y-=Math.sin(p.angle)*step;p.remaining=0;break;}
    if(p.hostile){
     const target=actors.find(a=>b.players[a.id]?.hp>0&&distance(a.position,p)<=ARENA.radius+p.radius);
     if(target){playerHits(b,[target],actors,p.damage,b.enemies.find(e=>e.id===p.owner),p.element,p.statusChance,false,undefined,b.time,p.control,{x:target.position.x-Math.cos(p.angle)*100,y:target.position.y-Math.sin(p.angle)*100});p.remaining=0;break;}
@@ -434,7 +457,7 @@ function updateRoom(b:Battle,actors:Actor[],dt:number){
   if(p.remaining<=0&&p.blastRadius){
    const area:Area={shape:'circle',x:p.x,y:p.y,angle:0,range:p.blastRadius,width:0};
    emit(b,{kind:'burst',...area,element:p.element,actor:p.owner});
-   enemyHits(b,b.enemies.filter(e=>e.hp>0&&areaContains(area,e,e.radius)&&segmentClear(p,e)),p.damage,p.owner,p.element,p.statusChance,false,false,p.control,p,actors);
+   enemyHits(b,b.enemies.filter(e=>e.hp>0&&areaContains(area,e,e.radius)&&battleClear(b,p,e)),p.damage,p.owner,p.element,p.statusChance,false,false,p.control,p,actors);
   }
  }
  b.projectiles=b.projectiles.filter(p=>p.remaining>0);
@@ -442,7 +465,7 @@ function updateRoom(b:Battle,actors:Actor[],dt:number){
  b.hazards=(b.hazards??[]).filter(h=>h.hitAt>b.time);
  b.enemies=b.enemies.filter(e=>!e.parentId||e.hp>0);
  if(!b.enemies.some(e=>e.hp>0)&&!b.hazards.length){
-  if(!b.bossSpawned){b.bossSpawned=true;b.enemies.push(enemy('boss','boss',980,460,b.scale,b.time+800));}
+  if(!b.bossSpawned){b.bossSpawned=true;const map=b.rift?generateRift(b.rift):undefined;const pos=map?.boss??{x:980,y:460};const spot=map?freeSpot(b,pos,ENEMIES.boss.radius,80,actors)??pos:pos;b.enemies.push(enemy('boss','boss',spot.x,spot.y,b.scale,b.time+800));}
   else b.complete=true;
  }
  b.events=b.events.filter(e=>b.time-e.t<1100);
@@ -451,19 +474,20 @@ export function advanceBattle(b:Battle,actors:Actor[],elapsedMs:number){
  let time=Math.min(200,Math.max(0,elapsedMs));
  while(time>0){const dt=Math.min(time,25);time-=dt;updateRoom(b,actors,dt);}
 }
-export function beamRange(x:number,y:number,angle:number,range:number){
- for(let d=8;d<=range;d+=8)if(!canOccupy(x+Math.cos(angle)*d,y+Math.sin(angle)*d,2))return d-8;
+export function beamRange(x:number,y:number,angle:number,range:number,arena:ArenaGeometry=ARENA){
+ for(let d=8;d<=range;d+=8)if(!canOccupy(x+Math.cos(angle)*d,y+Math.sin(angle)*d,2,arena))return d-8;
  return range;
 }
 function fireProjectile(b:Battle,actor:Actor,p:Combatant,a:Ability,angle:number){
  if(b.projectiles.filter(p=>!p.hostile).length>=100)return;
  const {x,y}=actor.position;
+ if(b.rift&&!battleClear(b,actor.position,{x:x+Math.cos(angle)*21,y:y+Math.sin(angle)*21},4))return;
  b.projectiles.push({id:b.nextId++,x:x+Math.cos(angle)*21,y:y+Math.sin(angle)*21,angle,speed:a.speed??600,remaining:a.range,damage:statDamage(a.base,a.grade,p.loadout.stats[a.stat]),element:a.element,owner:p.id,radius:a.kind==='explosive'?10:a.element==='physical'?4:8,slow:!!a.slow,poison:!!a.poison,blastRadius:a.kind==='explosive'?a.radius:undefined,statusChance:a.statusChance,control:a.control});
 }
 function channelHit(b:Battle,actor:Actor,p:Combatant,a:Ability,actors:Actor[]){
- const {x,y,angle}=actor.position,laser=a.kind==='laser',area:Area={shape:laser?'line':'circle',x,y,angle,range:laser?beamRange(x,y,angle,a.range):a.range,width:a.radius??0};
+ const {x,y,angle}=actor.position,laser=a.kind==='laser',area:Area={shape:laser?'line':'circle',x,y,angle,range:laser?beamRange(x,y,angle,a.range,terrain(b)):a.range,width:a.radius??0};
  const damage=statDamage(a.base,a.grade,p.loadout.stats[a.stat]);
- enemyHits(b,b.enemies.filter(e=>e.hp>0&&areaContains(area,e,e.radius)&&segmentClear(actor.position,e)),damage,p.id,a.element,a.statusChance,false,false,a.control,actor.position,actors);
+ enemyHits(b,b.enemies.filter(e=>e.hp>0&&areaContains(area,e,e.radius)&&battleClear(b,actor.position,e)),damage,p.id,a.element,a.statusChance,false,false,a.control,actor.position,actors);
  p.lastCombat=b.time;
 }
 function attack(b:Battle,actor:Actor,p:Combatant,a:Ability,slot:number,frame:InputFrame,actors:Actor[]){
@@ -495,7 +519,7 @@ function attack(b:Battle,actor:Actor,p:Combatant,a:Ability,slot:number,frame:Inp
  let area:Area={shape:a.kind==='sweep'?'cone':a.kind==='line'?'line':'circle',x,y,angle,range:a.range,width:a.halfAngle??a.radius??0};
  if(a.kind==='burst'){const d=Math.min(a.range,Math.hypot(frame.aimX-x,frame.aimY-y));area={...area,x:x+Math.cos(angle)*d,y:y+Math.sin(angle)*d,range:a.radius??65};}
  emit(b,{...event,...area,kind:a.kind==='sweep'?'swing':a.kind==='line'?'line':'burst'});
- enemyHits(b,b.enemies.filter(e=>e.hp>0&&areaContains(area,e,e.radius)&&(a.kind==='burst'||segmentClear(actor.position,e))),damage,actor.id,a.element,a.statusChance,!!a.slow,!!a.poison,a.control,a.kind==='burst'?area:actor.position,actors);
+ enemyHits(b,b.enemies.filter(e=>e.hp>0&&areaContains(area,e,e.radius)&&(a.kind==='burst'?(!b.rift||(battleClear(b,actor.position,area)&&battleClear(b,area,e))):battleClear(b,actor.position,e))),damage,actor.id,a.element,a.statusChance,!!a.slow,!!a.poison,a.control,a.kind==='burst'?area:actor.position,actors);
  return true;
 }
 /** Only called after the movement tick passes the server's real-time allowance. */
@@ -525,5 +549,5 @@ export function combatInput(b:Battle,actor:Actor,p:Combatant,frame:InputFrame,pr
  for(const i of [1,2,3,4,5,0])if(slotTriggered(slots[i],i,frame.actions,pressed)){if(attack(b,actor,p,slots[i],i,frame,actors))break;}
 }
 export function combatView(b:Battle,room:string,ids:Set<string>):CombatView{
- return {type:'combat',room,time:b.time,hazards:b.hazards??[],enemies:b.enemies.filter(e=>e.hp>0),players:Object.values(b.players).filter(p=>ids.has(p.id)),projectiles:b.projectiles,events:b.events,bossSpawned:b.bossSpawned,complete:b.complete};
+ return {type:'combat',room,rift:b.rift,time:b.time,hazards:b.hazards??[],enemies:b.enemies.filter(e=>e.hp>0),players:Object.values(b.players).filter(p=>ids.has(p.id)),projectiles:b.projectiles,events:b.events,bossSpawned:b.bossSpawned,complete:b.complete};
 }

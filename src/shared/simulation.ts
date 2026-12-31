@@ -1,5 +1,5 @@
 import { ARENA } from './arena.ts';
-import type { Rect } from './arena.ts';
+import type { Rect, ArenaGeometry } from './arena.ts';
 import type { InputFrame } from './protocol.ts';
 import { Action } from './protocol.ts';
 import { DODGE_SPEED, DODGE_TICKS, dodgeCharges, dodgeRecharge } from './combat-data.ts';
@@ -17,8 +17,8 @@ export interface PlayerState {
   stunned?:boolean;
   rooted?:boolean;
 }
-export function createPlayer(): PlayerState {
-  return { ...ARENA.spawn, angle: 0 };
+export function createPlayer(arena:ArenaGeometry=ARENA): PlayerState {
+  return { ...arena.spawn, angle: 0 };
 }
 export function combatPosition(p:PlayerState,dex:number,blockMask=0):PlayerState{return {...p,downed:false,blockMask,blocking:false,moveFactor:1,stunned:false,rooted:false,dodge:{charges:dodgeCharges(dex),max:dodgeCharges(dex),recharge:0,rechargeTicks:Math.round(dodgeRecharge(dex)*60/1000),ticks:0,dx:0,dy:0,pressed:false}};}
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
@@ -27,13 +27,13 @@ export function circleOverlapsRect(x: number, y: number, r: number, rect: Rect):
   const cy = clamp(y, rect.y, rect.y + rect.height);
   return (x - cx) ** 2 + (y - cy) ** 2 < r ** 2;
 }
-export function canOccupy(x: number, y: number, r = ARENA.radius as number): boolean {
-  if (x < ARENA.wall + r || x > ARENA.width - ARENA.wall - r ||
-    y < ARENA.wall + r || y > ARENA.height - ARENA.wall - r) return false;
-  return !ARENA.obstacles.some(rect => circleOverlapsRect(x, y, r, rect));
+export function canOccupy(x: number, y: number, r = ARENA.radius as number,arena:ArenaGeometry=ARENA): boolean {
+  if (x < arena.wall + r || x > arena.width - arena.wall - r ||
+    y < arena.wall + r || y > arena.height - arena.wall - r) return false;
+  return !arena.obstacles.some(rect => circleOverlapsRect(x, y, r, rect));
 }
 /** Deterministic fixed-step movement, independently reusable on a server. */
-export function stepPlayer(player: PlayerState, input: InputFrame, seconds: number): PlayerState {
+export function stepPlayer(player: PlayerState, input: InputFrame, seconds: number,arena:ArenaGeometry=ARENA): PlayerState {
   if (!Number.isFinite(seconds) || seconds <= 0) return { ...player };
   const dt = Math.min(seconds, 1 / 15);
   if(player.downed)return {...player,blocking:false};
@@ -56,17 +56,17 @@ export function stepPlayer(player: PlayerState, input: InputFrame, seconds: numb
   }
   if(immobile){vx=0;vy=0;}
   const dx=vx*dt,dy=vy*dt;
-  const left = ARENA.wall + ARENA.radius;
-  const right = ARENA.width - left;
-  const bottom = ARENA.height - left;
+  const left = arena.wall + ARENA.radius;
+  const right = arena.width - left;
+  const bottom = arena.height - left;
   let { x, y, angle } = player;
   // Small substeps prevent tunnelling. Axis separation allows wall sliding.
   const n = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 4));
   for (let i = 0; i < n; i++) {
     const nx = clamp(x + dx / n, left, right);
-    if (canOccupy(nx, y)) x = nx;
+    if (canOccupy(nx, y,ARENA.radius,arena)) x = nx;
     const ny = clamp(y + dy / n, left, bottom);
-    if (canOccupy(x, ny)) y = ny;
+    if (canOccupy(x, ny,ARENA.radius,arena)) y = ny;
   }
   if (!player.stunned&&Math.hypot(input.aimX - x, input.aimY - y) > 0.001) angle = Math.atan2(input.aimY - y, input.aimX - x);
   return { ...player,x,y,angle,blocking,...(dodge?{dodge}:{}) };

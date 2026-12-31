@@ -17,3 +17,8 @@ export const ARENA = {
     { x: 647, y: 690, width: 106, height: 74 },
   ] as readonly Rect[],
 } as const;
+
+export interface ArenaGeometry {
+  width:number; height:number; wall:number; spawn:{x:number;y:number};
+  obstacles:readonly Rect[];
+}

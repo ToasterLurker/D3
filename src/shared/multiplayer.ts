@@ -1,3 +1,6 @@
+import { ARENA } from './arena.ts';
+import type { ArenaGeometry } from './arena.ts';
+import type { RiftDescriptor } from './rift.ts';
 import type { Loadout } from './combat-data.ts';
 import type { CombatView } from './combat.ts';
 import type { PlayerState } from './simulation.ts';
@@ -10,13 +13,13 @@ export interface Party { id:string; members:string[]; active:string|null; ready:
 export interface Invite { from:string; to:string; party:string; expires:number }
 export interface PartyData { parties:Party[]; invites:Invite[] }
 export interface PartyView extends Party { people:(Profile & {online:boolean; room:string})[] }
-export interface WorldView { type:'world'; loadout?:Loadout; self:Profile; room:string; players:Presence[]; hub:Profile[]; party:PartyView|null; invites:{party:string; from:Profile}[] }
+export interface WorldView { type:'world'; rift?:RiftDescriptor; loadout?:Loadout; self:Profile; room:string; players:Presence[]; hub:Profile[]; party:PartyView|null; invites:{party:string; from:Profile}[] }
 export type ServerMessage = WorldView | CombatView | {type:'position'; player:Presence; sequence:number; room?:string} | {type:'notice';text:string};
 export const HUB='hub';
-export function moveAuthoritative(state:PlayerState,input:InputFrame,elapsedMs:number) {
+export function moveAuthoritative(state:PlayerState,input:InputFrame,elapsedMs:number,arena:ArenaGeometry=ARENA) {
   let remaining=Math.min(150,Math.max(0,elapsedMs))/1000;
   let result=state;
-  while(remaining>0.00001){const dt=Math.min(remaining,1/60);result=stepPlayer(result,input,dt);remaining-=dt;}
+  while(remaining>0.00001){const dt=Math.min(remaining,1/60);result=stepPlayer(result,input,dt,arena);remaining-=dt;}
   return result;
 }
 export class PartyBook {

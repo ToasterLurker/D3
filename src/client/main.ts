@@ -6,6 +6,9 @@ import { DEFAULT_LOADOUT } from '../shared/combat-data.ts';
 import type { Presence } from '../shared/multiplayer.ts';
 const net=new Network();
 import { ARENA } from '../shared/arena.ts';
+import type { ArenaGeometry } from '../shared/arena.ts';
+import { riftGeometry, RIFT_RULES } from '../shared/rift.ts';
+import type { RiftGeometry } from '../shared/rift.ts';
 import { Action, FIXED_DT, PROTOCOL_VERSION } from '../shared/protocol.ts';
 import type { InputFrame } from '../shared/protocol.ts';
 import { createPlayer, stepPlayer, canOccupy } from '../shared/simulation.ts';
@@ -17,7 +20,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.2.9';
+const BUILD_VERSION = '0.3.0';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -43,6 +46,8 @@ class ArenaScene extends Phaser.Scene {
   private prediction=new PredictionHistory();
   private visualOffset={x:0,y:0};
   private combat!:CombatVisual;
+  private terrain:ArenaGeometry=ARENA;
+  private floor!:Phaser.GameObjects.Graphics;
   private actionPulse=0;
   private touchActions=0;
 
@@ -121,17 +126,17 @@ class ArenaScene extends Phaser.Scene {
     });
     net.onWorld=(w,previous)=>{
       const own=w.players.find(p=>p.id===w.self.id);
-      if(own&&(!previous||previous.room!==w.room)){this.state={x:own.x,y:own.y,angle:own.angle,dodge:own.dodge,downed:own.downed,blockMask:own.blockMask,blocking:own.blocking,moveFactor:own.moveFactor,stunned:own.stunned,rooted:own.rooted};this.combat.clear();this.actionPulse=0;this.touchActions=0;this.touchTarget=null;this.prediction.clear();this.visualOffset={x:0,y:0};this.feedback=[];}
+      if(own&&(!previous||previous.room!==w.room)){this.terrain=riftGeometry(w.rift);this.drawArena();this.cameras.main.setBounds(0,0,this.terrain.width,this.terrain.height);this.state={x:own.x,y:own.y,angle:own.angle,dodge:own.dodge,downed:own.downed,blockMask:own.blockMask,blocking:own.blocking,moveFactor:own.moveFactor,stunned:own.stunned,rooted:own.rooted};this.combat.clear();this.actionPulse=0;this.touchActions=0;this.touchTarget=null;this.prediction.clear();this.visualOffset={x:0,y:0};this.feedback=[];}
       const ids=new Set(w.players.filter(p=>p.id!==w.self.id).map(p=>p.id));
       for(const [id,r] of this.others)if(!ids.has(id)){r.name.destroy();this.others.delete(id);}
       for(const p of w.players)if(p.id!==w.self.id)this.updateRemote(p);
-      $('world-title').textContent=w.room==='hub'?'Shared hub':'Combat arena';
-      $('room-label').textContent=w.room==='hub'?'SHARED HUB':'COMBAT ARENA';
+      $('world-title').textContent=w.room==='hub'?'Shared hub':w.rift?'Crypt Rift':'Combat arena';
+      $('room-label').textContent=w.room==='hub'?'SHARED HUB':w.rift?'CRYPT RIFT':'COMBAT ARENA';
       $<HTMLButtonElement>('reset').hidden=true;
     };
     net.onPosition=(p,sequence)=>{
       if(p.id===net.world?.self.id){
-        const corrected=this.prediction.reconcile(p,sequence);
+        const corrected=this.prediction.reconcile(p,sequence,this.terrain);
         if(!corrected)return;
         // The replayed state is immediately authoritative for collision, while
         // minor visual corrections fade independently of player input.
@@ -143,7 +148,7 @@ class ArenaScene extends Phaser.Scene {
       else this.updateRemote(p);
     };
     net.onCombat=(v)=>{if(net.world){this.combat.receive(v,net.world.self.id);const own=v.players.find(p=>p.id===net.world?.self.id);if(own){this.state.downed=own.hp<=0;this.state.stunned=(own.stunUntil??0)>v.time;this.state.rooted=(own.rootUntil??0)>v.time;}}};
-    net.onDisconnect=()=>{this.combat.clear();this.state.dodge=undefined;this.state.downed=false;this.state.blockMask=0;this.state.blocking=false;this.state.moveFactor=1;this.state.stunned=false;this.state.rooted=false;
+    net.onDisconnect=()=>{this.terrain=ARENA;this.drawArena();this.cameras.main.setBounds(0,0,ARENA.width,ARENA.height);this.state=createPlayer();this.combat.clear();this.state.dodge=undefined;this.state.downed=false;this.state.blockMask=0;this.state.blocking=false;this.state.moveFactor=1;this.state.stunned=false;this.state.rooted=false;
       for(const r of this.others.values())r.name.destroy();this.others.clear();this.prediction.clear();this.visualOffset={x:0,y:0};
       $('world-title').textContent='Offline practice';$('room-label').textContent='OFFLINE';
       $<HTMLButtonElement>('reset').hidden=false;
@@ -165,18 +170,40 @@ class ArenaScene extends Phaser.Scene {
     return {x:point.x,y:point.y};
   }
   private drawArena() {
-    const g = this.add.graphics().setDepth(0);
-    g.fillStyle(0x202a30,1).fillRect(0,0,ARENA.width,ARENA.height);
+    const arena=this.terrain;
+    const g=this.floor??(this.floor=this.add.graphics().setDepth(0));g.clear();
+    g.fillStyle(0x202a30,1).fillRect(0,0,arena.width,arena.height);
     g.lineStyle(1,0x334047,0.65);
-    for(let x=0;x<=ARENA.width;x+=40) g.lineBetween(x,0,x,ARENA.height);
-    for(let y=0;y<=ARENA.height;y+=40) g.lineBetween(0,y,ARENA.width,y);
+    for(let x=0;x<=arena.width;x+=40) g.lineBetween(x,0,x,arena.height);
+    for(let y=0;y<=arena.height;y+=40) g.lineBetween(0,y,arena.width,y);
     // Outer physical boundary.
     g.fillStyle(0x11191d,1);
-    g.fillRect(0,0,ARENA.width,ARENA.wall);
-    g.fillRect(0,ARENA.height-ARENA.wall,ARENA.width,ARENA.wall);
-    g.fillRect(0,0,ARENA.wall,ARENA.height);
-    g.fillRect(ARENA.width-ARENA.wall,0,ARENA.wall,ARENA.height);
-    g.lineStyle(2,0x53635e,1).strokeRect(ARENA.wall,ARENA.wall,ARENA.width-2*ARENA.wall,ARENA.height-2*ARENA.wall);
+    g.fillRect(0,0,arena.width,arena.wall);
+    g.fillRect(0,arena.height-arena.wall,arena.width,arena.wall);
+    g.fillRect(0,0,arena.wall,arena.height);
+    g.fillRect(arena.width-arena.wall,0,arena.wall,arena.height);
+    g.lineStyle(2,0x53635e,1).strokeRect(arena.wall,arena.wall,arena.width-2*arena.wall,arena.height-2*arena.wall);
+    if(arena!==ARENA){
+      const map=arena as RiftGeometry,size=RIFT_RULES.size;
+      // Deliberately subdued geometric crypt styling; paths and walls are readable.
+      for(const c of map.chunks){
+        const {x,y}=c.center;
+        g.fillStyle(c.id===map.spawnChunk?0x435e56:c.id===map.bossChunk?0x694c52:0x3a4349,.11).fillRect(c.col*size+28,c.row*size+28,size-56,size-56);
+        g.lineStyle(1,0x65716d,.24).strokeRect(c.col*size+49,c.row*size+49,size-98,size-98);
+        if(c.id===map.spawnChunk||c.id===map.bossChunk){
+          const color=c.id===map.spawnChunk?0x6ea58d:0x977071;
+          g.lineStyle(2,color,.65).strokeCircle(x,y,80);g.lineStyle(1,color,.35).strokeCircle(x,y,61);
+          for(let i=0;i<8;i++){const a=i*Math.PI/4;g.lineBetween(x+Math.cos(a)*84,y+Math.sin(a)*84,x+Math.cos(a)*98,y+Math.sin(a)*98);}
+        }
+      }
+      for(const o of map.obstacles){
+        g.fillStyle(0x10171b,.45).fillRect(o.x+4,o.y+5,o.width,o.height);
+        g.fillStyle(0x354049,1).fillRect(o.x,o.y,o.width,o.height);
+        g.lineStyle(2,0x65716f,.85).strokeRect(o.x,o.y,o.width,o.height);
+        if(o.width>35&&o.height>35)g.lineStyle(1,0x4d5e60,.6).strokeRect(o.x+6,o.y+6,o.width-12,o.height-12);
+      }
+      return;
+    }
     // Central training circle and subtle directional floor markers.
     g.lineStyle(2,0x48665e,0.68).strokeCircle(700,460,122);
     g.lineStyle(1,0x46625b,0.5).strokeCircle(700,460,100);
@@ -187,7 +214,7 @@ class ArenaScene extends Phaser.Scene {
     }
     g.lineStyle(1,0x56746b,0.42);
     g.lineBetween(550,460,615,460);g.lineBetween(785,460,850,460);g.lineBetween(700,310,700,375);g.lineBetween(700,545,700,610);
-    for(const o of ARENA.obstacles){
+    for(const o of arena.obstacles){
       g.fillStyle(0x10171b,0.45).fillRoundedRect(o.x+5,o.y+8,o.width,o.height,5);
       g.fillStyle(0x35434a,1).fillRect(o.x,o.y,o.width,o.height);
       g.lineStyle(2,0x60716f,1).strokeRect(o.x,o.y,o.width,o.height);
@@ -199,8 +226,6 @@ class ArenaScene extends Phaser.Scene {
       g.lineStyle(1,0x72847e,0.5).lineBetween(b.x-21,b.y,b.x+21,b.y);
       g.lineBetween(b.x,b.y-21,b.x,b.y+21);
     }
-    g.generateTexture('arena-floor',ARENA.width,ARENA.height);g.destroy();
-    this.add.image(0,0,'arena-floor').setOrigin(0).setDepth(0);
   }
   private frame(): InputFrame {
     const editing=['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName??'');
@@ -232,7 +257,7 @@ class ArenaScene extends Phaser.Scene {
     let frame: InputFrame | null=null;
     while(this.acc>=FIXED_DT){
       frame=this.frame();
-      this.state=stepPlayer(this.state,frame,FIXED_DT);
+      this.state=stepPlayer(this.state,frame,FIXED_DT,this.terrain);
       this.combat.predict(frame,this.state);
       if(net.input(frame))this.prediction.record(frame);
       this.acc-=FIXED_DT;
@@ -240,7 +265,7 @@ class ArenaScene extends Phaser.Scene {
     net.flushIfDue();
     const decay=Math.exp(-delta/45);
     this.visualOffset.x*=decay;this.visualOffset.y*=decay;
-    if(!canOccupy(this.state.x+this.visualOffset.x,this.state.y+this.visualOffset.y))this.visualOffset={x:0,y:0};
+    if(!canOccupy(this.state.x+this.visualOffset.x,this.state.y+this.visualOffset.y,ARENA.radius,this.terrain))this.visualOffset={x:0,y:0};
     this.cameras.main.centerOn(this.state.x+this.visualOffset.x,this.state.y+this.visualOffset.y);
     this.renderPlayer();
     this.renderRemote(delta);
@@ -250,7 +275,7 @@ class ArenaScene extends Phaser.Scene {
     if(this.debug){
       this.debugArt.lineStyle(1,0xf1c46a,0.9).strokeCircle(this.state.x,this.state.y,ARENA.radius);
       this.debugArt.lineStyle(1,0xf1c46a,0.6).lineBetween(this.state.x,this.state.y,this.aim.x,this.aim.y);
-      ARENA.obstacles.forEach(r=>this.debugArt.strokeRect(r.x,r.y,r.width,r.height));
+      this.terrain.obstacles.forEach(r=>this.debugArt.strokeRect(r.x,r.y,r.width,r.height));
     }
     if(time-this.uiTime>90){
       this.uiTime=time;

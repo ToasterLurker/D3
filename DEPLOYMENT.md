@@ -1,4 +1,4 @@
-# Phase 2 deployment
+# Phase 3 deployment
 
 Phaser 3 + TypeScript frontend, Cloudflare Worker API and a SQLite-backed Durable Object using hibernating WebSockets. No Dispatch infrastructure is used. The original personal Cloudflare Worker and Git integration remain in place.
 

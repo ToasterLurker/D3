@@ -1,3 +1,4 @@
+import { riftGeometry } from '../shared/rift.ts';
 import Phaser from 'phaser';
 import { Action } from '../shared/protocol.ts';
 import type { InputFrame } from '../shared/protocol.ts';
@@ -158,7 +159,7 @@ export class CombatVisual{
   if(p.channel&&p.channel.until>this.time){
    const a=abilities(p.loadout)[p.channel.slot],tint=color[a.element];
    if(p.channel.kind==='laser'){
-    const length=beamRange(x,y,angle,a.range),ex=x+Math.cos(angle)*length,ey=y+Math.sin(angle)*length;
+    const length=beamRange(x,y,angle,a.range,riftGeometry(this.view?.rift)),ex=x+Math.cos(angle)*length,ey=y+Math.sin(angle)*length;
     g.lineStyle((a.radius??15)*2,tint,.32).lineBetween(x,y,ex,ey);g.lineStyle(10,tint,.95).lineBetween(x,y,ex,ey);g.lineStyle(3,0xffffff,.95).lineBetween(x,y,ex,ey);g.fillStyle(tint,.75).fillCircle(ex,ey,9);
    }else{
     const spin=(this.time-p.channel.start)*.012;
@@ -275,7 +276,7 @@ export class CombatVisual{
   hud('resource-value').textContent=Math.floor(p.resource)+' / '+p.maxResource;
   hud('resource-fill').style.width=100*p.resource/p.maxResource+'%';
   hud('resource-fill').style.background=p.loadout.kit==='warrior'?'#dc8163':p.loadout.kit==='ranger'?'#e0b568':'#78a6eb';
-  hud('combat-objective').textContent=v.complete?'ENCOUNTER CLEARED · Return to hub':v.bossSpawned?'BOSS · Obsidian Warden':`TEST ENCOUNTER · ${v.enemies.length} remaining`;
+  hud('combat-objective').textContent=v.complete?'RIFT CLEARED · Return to hub':v.bossSpawned?'BOSS · Obsidian Warden':`${v.rift?'CRYPT RIFT':'TEST ENCOUNTER'} · ${v.enemies.filter(e=>!e.parentId).length} remaining`;
   for(let i=0;i<2;i++){
    const button=hud('skill-'+i),a=slots[i],left=Math.max(0,p.ready[i]-t);
    button.querySelector('.skill-name')!.textContent=a.name;button.querySelector('.skill-state')!.textContent=a.kind==='none'?'—':p.channel?.slot===i?'Channeling':a.kind==='block'?(state.blocking?'Blocking':Math.round(shieldBlock(p.loadout)*100)+'% · Hold'):left>0?(left/1000).toFixed(1)+'s':a.cost?String(a.cost):'Ready';

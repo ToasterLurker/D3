@@ -165,9 +165,9 @@ export class Network {
         if(p.closeVotes)root.append(el('p','Close votes: '+p.closeVotes.length+'/'+p.people.filter(x=>x.online).length));
         if(!p.closeVotes?.includes(w.self.id))root.append(button(p.closeVotes?'Agree to close':'Close instance',()=>this.command('close')));
         if(p.closeVotes)root.append(button('Cancel close',()=>this.command('cancelClose')));
-      }else root.append(button('Open encounter',()=>this.command('open')));
+      }else root.append(button('Open rift',()=>this.command('open')));
       root.append(button('Leave party',()=>this.command('leave')));
-    }else root.append(button('Open solo encounter',()=>this.command('open')));
+    }else root.append(button('Open solo rift',()=>this.command('open')));
     for(const invite of w.invites){const r=row(invite.from.name+' invited you',button('Join',()=>this.command('accept',{party:invite.party})));r.append(button('Pass',()=>this.command('decline',{party:invite.party})));root.append(r);}
     if(w.room===HUB){
       root.append(el('h2','Hub players · '+w.hub.length));
