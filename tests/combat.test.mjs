@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Action, FIXED_DT } from '../src/shared/protocol.ts';
 import { createPlayer, combatPosition, stepPlayer, canOccupy } from '../src/shared/simulation.ts';
-import { newBattle, enemy, enemyStats, enemyBehavior, tierMultiplier, addCombatant, combatInput, advanceBattle, areaContains, telegraphStage, nextWaypoint, segmentClear } from '../src/shared/combat.ts';
+import { newBattle, BASE_ENEMIES, enemy, enemyStats, enemyBehavior, tierMultiplier, addCombatant, combatInput, advanceBattle, areaContains, telegraphStage, nextWaypoint, segmentClear } from '../src/shared/combat.ts';
 import { DEFAULT_LOADOUT, validLoadout, normalizeLoadout, blockMask, shieldBlock, statDamage, cooldownFactor, dodgeCharges, dodgeRecharge, PARRY_WINDOW, abilities, abilityCooldown } from '../src/shared/combat-data.ts';
 const frame=(actions=0,aimX=900,aimY=460,mx=0,my=0,sequence=1)=>({version:1,sequence,moveX:mx,moveY:my,aimX,aimY,actions});
 const kit=(weapon='sword',kit='warrior',stats={str:10,dex:0,int:10})=>({mainHand:weapon,offHand:weapon==='sword'?'buckler':null,kit,stats});
@@ -93,7 +93,7 @@ test('ally revive requires continuous nearby interaction',()=>{
 });
 
 test('shielded elite resists damage unless staggered, vampiric caster heals on hit',()=>{
- const {b,p,a}=setup();const brute=enemy('legacy-brute','brute',760,460,1),caster=enemy('legacy-caster','caster',800,460,1);b.enemies=[brute,caster];place(brute,760,460);const hp=brute.hp;
+ const {b,p,a}=setup();const brute=enemy('legacy-brute','brute',760,460,1),caster=enemy('legacy-caster','caster',800,460,1);brute.modifier='shielded';b.enemies=[brute,caster];place(brute,760,460);const hp=brute.hp;
  act(b,a,p,Action.Primary);assert.equal(hp-brute.hp,17);
  brute.stunUntil=2000;tick(b,[a],500);const after=brute.hp;act(b,a,p,Action.Primary);assert.equal(after-brute.hp,23);
  place(caster,800,460);caster.hp=10;
@@ -235,7 +235,7 @@ test('swarmer and archer ordered combinations retain base stats and use inner at
  assert.deepEqual([1,2,3,4].map(tierMultiplier),[1,1.5,2,2.5]);
  const t=enemy('tier','swarmer',700,400,2.5,0,{tier:3,element:'fire',elite:true});
  assert.equal(t.maxHp,swarmer.maxHp*5);assert.equal(enemyStats(t).damage,enemyStats(swarmer).damage*2);assert.equal(t.element,'fire');
- const pack=newBattle();assert.ok(pack.enemies.every(e=>e.kind==='swarmer'||e.kind==='archer'));assert.ok(pack.enemies.some(e=>e.elite));
+ const pack=newBattle();assert.ok(pack.enemies.every(e=>BASE_ENEMIES.includes(e.kind)));assert.ok(pack.enemies.some(e=>e.elite));
 });
 test('archer projectile is delayed, dodgable/blockable and carries elemental damage without status',()=>{
  const {b,p,a}=setup({...kit(),offHand:'shield'});
@@ -256,4 +256,30 @@ test('magical swarmer stays melee and parryable without applying an automatic st
  const {b,p,a}=setup();const e=enemy('magic','swarmer',740,460,1,0,{element:'frost'});b.enemies=[e];e.nextAt=0;
  tick(b,[a],25);assert.equal(e.attack.parryable,true);assert.equal(e.attack.shape,'cone');assert.equal(e.attack.element,'frost');
  tick(b,[a],550);act(b,a,p,Action.Secondary);const hp=p.hp;tick(b,[a],150);assert.equal(p.hp,hp);assert.ok(e.stunUntil>b.time);
+});
+
+test('all four base enemy types freely combine in ordered pairs without duplicates or advanced variants',()=>{
+ for(const outer of BASE_ENEMIES)for(const inner of BASE_ENEMIES){
+  const base=enemy('base',outer,700,400,1),behavior=enemy('behavior',inner,700,400,1);
+  if(outer===inner){assert.throws(()=>enemy('same',outer,700,400,1,0,{inner}));continue;}
+  const hybrid=enemy('hybrid',outer,700,400,1,0,{inner,tier:2,element:'fire'});
+  assert.equal(hybrid.maxHp,Math.round(base.maxHp*1.5));assert.equal(enemyBehavior(hybrid),inner);
+  assert.equal(enemyStats(hybrid).speed,enemyStats(base).speed);
+  assert.equal(enemyStats(hybrid).range,enemyStats(behavior).range);
+  assert.equal(enemyStats(hybrid).wait,enemyStats(behavior).wait);
+  assert.equal(hybrid.modifier,undefined);
+ }
+});
+test('soldier cone is directional, brute slam surrounds the attacker, and hybrid inherits slam timing',()=>{
+ const attacks=[];
+ for(const [kind,traits] of [['soldier',{}],['brute',{}],['soldier',{inner:'brute'}]]){
+  const {b,p,a}=setup();const e=enemy('test',kind,735,460,1,0,traits);b.enemies=[e];e.nextAt=0;
+  tick(b,[a],25);assert.ok(e.attack.parryable);attacks.push(e.attack);
+  const hp=p.hp;a.position.x=770; // behind the enemy's locked aim
+  tick(b,[a],e.attack.hitAt-b.time);
+  assert.equal(p.hp,kind==='soldier'&&!traits.inner?hp:hp-enemyStats(e).damage);
+ }
+ assert.equal(attacks[0].shape,'cone');assert.equal(attacks[1].shape,'circle');assert.ok(attacks[1].hitAt>attacks[0].hitAt);
+ assert.equal(attacks[1].hitAt,attacks[2].hitAt);assert.equal(attacks[1].range,attacks[2].range);
+ assert.ok(enemyStats(enemy('b','brute',0,0,1)).damage>enemyStats(enemy('s','soldier',0,0,1)).damage);
 });

@@ -8,8 +8,8 @@ import { telegraphStage, beamRange } from '../shared/combat.ts';
 import type { CombatView, CombatEvent, Area, Enemy, Combatant } from '../shared/combat.ts';
 
 const color:Record<Damage,number>={physical:0xf3e7cb,fire:0xf89b4e,frost:0x85daff,lightning:0xf5d96d,poison:0xa9df67,arcane:0xc496fa};
-const enemyColor={swarmer:0xd95c61,archer:0xe6a558,grunt:0xd95c61,shooter:0xe6a558,brute:0xd16c48,caster:0xb680e5,support:0x8ec774,boss:0xe1a74d};
-const enemyName={swarmer:'Swarmer',archer:'Archer',grunt:'Grunt',shooter:'Shooter',brute:'Brute · Shielded',caster:'Caster · Vampiric',support:'Mender',boss:'Obsidian Warden'};
+const enemyColor={swarmer:0xd95c61,archer:0xe6a558,soldier:0xcb7460,grunt:0xd95c61,shooter:0xe6a558,brute:0xd16c48,caster:0xb680e5,support:0x8ec774,boss:0xe1a74d};
+const enemyName={swarmer:'Swarmer',archer:'Archer',soldier:'Soldier',grunt:'Grunt',shooter:'Shooter',brute:'Brute',caster:'Caster · Vampiric',support:'Mender',boss:'Obsidian Warden'};
 type Point={x:number;y:number};
 type Fx={event:CombatEvent;born:number};
 const hud=(id:string)=>document.getElementById(id)!;
@@ -27,9 +27,9 @@ function dashed(g:Phaser.GameObjects.Graphics,ps:Point[]){
  }
 }
 function polygon(x:number,y:number,r:number,n:number,angle=0){return Array.from({length:n},(_,i)=>({x:x+Math.cos(angle+i*Math.PI*2/n)*r,y:y+Math.sin(angle+i*Math.PI*2/n)*r}));}
-function enemyLabel(e:Enemy){return (e.inner==='archer'?'Ranged '+enemyName[e.kind]:e.inner==='swarmer'?'Swarming '+enemyName[e.kind]:enemyName[e.kind])+(e.element&&e.element!=='physical'?' · '+e.element:'')+(e.tier&&e.tier>1?' · T'+e.tier:'')+(e.elite?' · Elite':'');}
+function enemyLabel(e:Enemy){return (e.inner==='archer'?'Ranged '+enemyName[e.kind]:e.inner==='swarmer'?'Swarming '+enemyName[e.kind]:e.inner==='soldier'?'Slashing '+enemyName[e.kind]:e.inner==='brute'?'Slamming '+enemyName[e.kind]:enemyName[e.kind])+(e.element&&e.element!=='physical'?' · '+e.element:'')+(e.tier&&e.tier>1?' · T'+e.tier:'')+(e.elite?' · Elite':'');}
 function enemyShape(g:Phaser.GameObjects.Graphics,kind:Enemy['kind'],x:number,y:number,r:number,angle:number,fill:number|null,stroke:number,width=2,alpha=1){
- const n=kind==='swarmer'?0:kind==='archer'||kind==='grunt'?3:kind==='brute'||kind==='shooter'||kind==='support'?4:kind==='caster'?6:8;
+ const n=kind==='swarmer'?0:kind==='archer'||kind==='grunt'?3:kind==='soldier'||kind==='shooter'||kind==='support'?4:kind==='brute'?5:kind==='caster'?6:8;
  if(n===0){if(fill!==null)g.fillStyle(fill,1).fillCircle(x,y,r);g.lineStyle(width,stroke,alpha).strokeCircle(x,y,r);}
  else{const ps=polygon(x,y,r,n,angle);if(fill!==null)g.fillStyle(fill,1).fillPoints(ps,true);g.lineStyle(width,stroke,alpha).strokePoints(ps,true);}
 }

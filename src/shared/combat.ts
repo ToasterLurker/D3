@@ -5,8 +5,9 @@ import { Action } from './protocol.ts';
 import type { InputFrame } from './protocol.ts';
 import { abilities, abilityCooldown, statDamage, maxHealth, maxResource, POTION_COOLDOWN, POTION_FRACTION, PARRY_WINDOW, DODGE_TICKS, slotTriggered, normalizeLoadout, shieldBlock, blockMask } from './combat-data.ts';
 import type { Loadout, Ability, Damage } from './combat-data.ts';
-export type BaseEnemy='swarmer'|'archer';
-export type EnemyKind=BaseEnemy|'grunt'|'shooter'|'brute'|'caster'|'support'|'boss';
+export const BASE_ENEMIES=['swarmer','archer','soldier','brute'] as const;
+export type BaseEnemy=typeof BASE_ENEMIES[number];
+export type EnemyKind=BaseEnemy|'grunt'|'shooter'|'caster'|'support'|'boss';
 export interface EnemyTraits {inner?:BaseEnemy;tier?:number;element?:Damage;elite?:boolean}
 export type Shape='cone'|'circle'|'line';
 export interface Area {shape:Shape;x:number;y:number;angle:number;range:number;width:number}
@@ -24,6 +25,7 @@ export interface CombatView {type:'combat';room:string;time:number;enemies:Enemy
 const ENEMIES:Record<EnemyKind,{hp:number;radius:number;speed:number;range:number;damage:number;wait:number}>={
  swarmer:{hp:50,radius:13,speed:128,range:44,damage:9,wait:750},
  archer:{hp:60,radius:16,speed:82,range:260,damage:13,wait:1600},
+ soldier:{hp:90,radius:19,speed:96,range:76,damage:18,wait:1150},
  grunt:{hp:65,radius:17,speed:103,range:68,damage:15,wait:1100},
  shooter:{hp:60,radius:16,speed:78,range:260,damage:13,wait:1600},
  brute:{hp:120,radius:25,speed:65,range:105,damage:27,wait:1800},
@@ -40,13 +42,13 @@ export function enemyStats(e:Enemy){
 export function enemy(id:string,kind:EnemyKind,x:number,y:number,scale:number,time=0,traits:EnemyTraits={}):Enemy{
  const s=ENEMIES[kind];const tier=traits.tier??1;
  if(!Number.isInteger(tier)||tier<1)throw Error('Invalid enemy tier');
- if(traits.inner&&(traits.inner===kind||!['swarmer','archer'].includes(kind)))throw Error('Invalid enemy shape combination');
+ if(traits.inner&&(traits.inner===kind||!(BASE_ENEMIES as readonly string[]).includes(kind)||!BASE_ENEMIES.includes(traits.inner)))throw Error('Invalid enemy shape combination');
  const maxHp=Math.round(s.hp*scale*tierMultiplier(tier));
- return {id,kind,...traits,tier,...(kind==='brute'?{modifier:'shielded' as const}:kind==='caster'?{modifier:'vampiric' as const}:{}),x,y,hp:maxHp,maxHp,radius:s.radius,angle:0,nextAt:time+650,stunUntil:0,slowUntil:0,poisonUntil:0,poisonNext:0,attack:null,pathAt:0,turn:0};
+ return {id,kind,...traits,tier,...(kind==='caster'?{modifier:'vampiric' as const}:{}),x,y,hp:maxHp,maxHp,radius:s.radius,angle:0,nextAt:time+650,stunUntil:0,slowUntil:0,poisonUntil:0,poisonNext:0,attack:null,pathAt:0,turn:0};
 }
 export function newBattle(partySize=1):Battle{
  const scale=1+.5*(Math.min(4,Math.max(1,partySize))-1);
- return {time:0,enemies:[enemy('swarmer-1','swarmer',530,360,scale),enemy('swarmer-2','swarmer',870,560,scale),enemy('swarmer-3','swarmer',520,565,scale),enemy('archer-1','archer',980,365,scale),enemy('ranged-swarmer','swarmer',1010,560,scale,0,{inner:'archer',tier:2}),enemy('magic-archer','archer',920,475,scale,0,{element:'arcane',elite:true}),enemy('melee-archer','archer',610,580,scale,0,{inner:'swarmer',element:'fire'})],players:{},projectiles:[],events:[],nextId:1,bossSpawned:false,complete:false,scale,seed:1337};
+ return {time:0,enemies:[enemy('swarmer-1','swarmer',530,360,scale),enemy('swarmer-2','swarmer',870,560,scale),enemy('swarmer-3','swarmer',520,565,scale),enemy('archer-1','archer',980,365,scale),enemy('ranged-swarmer','swarmer',1010,560,scale,0,{inner:'archer',tier:2}),enemy('magic-archer','archer',920,475,scale,0,{element:'arcane',elite:true}),enemy('melee-archer','archer',610,580,scale,0,{inner:'swarmer',element:'fire'}),enemy('soldier-1','soldier',580,300,scale),enemy('brute-1','brute',820,275,scale),enemy('ranged-brute','brute',1050,760,scale,0,{inner:'archer'}),enemy('slamming-soldier','soldier',820,660,scale,0,{inner:'brute',element:'frost'})],players:{},projectiles:[],events:[],nextId:1,bossSpawned:false,complete:false,scale,seed:1337};
 }
 export function makeCombatant(id:string,loadout:Loadout):Combatant{
  const hp=maxHealth(loadout.stats),max=maxResource(loadout);
@@ -150,6 +152,7 @@ function windup(b:Battle,e:Enemy,target:Actor|null,ally?:Enemy):Telegraph{
  if(target){angle=Math.atan2(target.position.y-e.y,target.position.x-e.x);}
  switch(behavior){
   case 'swarmer':range=s.range+8;width=.7;break;
+  case 'soldier':range=s.range+12;width=1.05;break;
   case 'archer':shape='line';range=360;width=8;parryable=false;projectile=true;break;
   case 'shooter':shape='line';range=310;width=15;parryable=false;break;
   case 'brute':shape='circle';range=117;width=0;break;
@@ -157,7 +160,7 @@ function windup(b:Battle,e:Enemy,target:Actor|null,ally?:Enemy):Telegraph{
   case 'support':shape='circle';x=ally?.x??e.x;y=ally?.y??e.y;range=94;width=0;healing=true;parryable=false;break;
   case 'boss':e.turn++;if(e.turn%3===1){shape='circle';range=160;width=0;}else if(e.turn%3===2){shape='cone';range=190;width=1.05;}else{shape='line';range=340;width=31;parryable=false;}break;
  }
- const growEnd=b.time+(behavior==='swarmer'?200:behavior==='archer'?500:e.kind==='boss'?800:e.kind==='brute'?680:550);
+ const growEnd=b.time+(behavior==='swarmer'?200:behavior==='archer'?500:behavior==='soldier'?400:behavior==='brute'?680:e.kind==='boss'?800:550);
  return {shape,x,y,angle,range,width,start:b.time,growEnd,hitAt:projectile?growEnd:growEnd+295+PARRY_WINDOW,damage:s.damage,healing,parryable,status,element:e.element??(status?'poison':'physical'),projectile};
 }
 function triggerEnemy(b:Battle,e:Enemy,a:Telegraph,actors:Actor[]){
