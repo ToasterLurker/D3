@@ -4,7 +4,7 @@ The project is a Phaser 3 + TypeScript client. No backend, credentials, or paid 
 
 ## Local development
 
-Use Node 22.16+.
+Use Node 22.19+.
 
 ```sh
 npm ci
@@ -24,7 +24,7 @@ npm run preview
 - Deploy command: `npx wrangler deploy` or `npm run deploy`
 - Root directory: repository root
 - Worker assets directory: `./dist`, configured in wrangler.toml
-- Node: 22.16.0 or newer
+- Node: 22.19.0 or newer
 
 Git integration builds the production branch and can create preview builds for development branches. The assets-only Worker serves the compiled Vite output, not the source tree. Wrangler's configuration enables its workers.dev route. Deployment history provides rollback to a previous successful deployment. Never add Cloudflare tokens, database secrets, or Dispatch credentials to source or browser code.
 

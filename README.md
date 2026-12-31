@@ -4,7 +4,7 @@ Original geometric, top-down browser ARPG. Currently **Phase 0 — Movement Lab*
 
 ## Run locally
 
-Node 22.16+:
+Node 22.19+:
 
 ```sh
 npm ci
