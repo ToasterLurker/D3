@@ -1,3 +1,4 @@
+import { closeItemPreview, openItemPreview } from './item-preview.ts';
 import { initialUnlocks, RIFT_MODES } from '../shared/rift-run.ts';
 import type { RiftMode } from '../shared/rift-run.ts';
 import { CONTROL_KINDS } from '../shared/control.ts';
@@ -106,6 +107,7 @@ export class Network {
     const button=(text:string,action:()=>void)=>{const b=el('button',text) as HTMLButtonElement;b.type='button';b.onclick=action;return b;};
     const row=(label:string,b?:HTMLElement)=>{const r=el('div','','social-row');r.append(el('span',label));if(b)r.append(b);return r;};
     const w=this.world;
+    if(w?.room!==HUB)closeItemPreview();
     if(!w){root.append(el('h2','Multiplayer'),el('p','Connect to the shared world. You can practice movement while offline.'),button('Reconnect',()=>{this.stopped=false;if(!this.ws||this.ws.readyState===WebSocket.CLOSED)void this.connect();}));return;}
     root.append(el('h2','Your character'));
     const form=document.createElement('form');form.className='profile-form';
@@ -151,7 +153,7 @@ export class Network {
       defensesPanel.append(defenseGrid);
       const saveKit=button('Apply kit',()=>{});saveKit.type='submit';
       kitForm.append(stats,defensesPanel,saveKit);kitForm.onsubmit=e=>{e.preventDefault();const defenses:Defenses={};for(const type of DEFENSE_TYPES)defenses[type]=Number(defenseInputs[type].value);const loadout:Loadout={...selected(),defenses,stats:{str:Number(inputs.str.value),dex:Number(inputs.dex.value),int:Number(inputs.int.value)}};this.command('loadout',{loadout});};
-      root.append(kitForm,el('p','Temporary stats and weapon abilities; class skills are not equipped.'));
+      root.append(kitForm,el('p','Temporary stats and weapon abilities; class skills are not equipped.'),button('Item generation preview',()=>openItemPreview(l.stats)));
     }
     const riftPicker=(title:string)=>{
       const form=document.createElement('form');form.className='profile-form kit-form rift-picker';

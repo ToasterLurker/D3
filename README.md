@@ -1,6 +1,10 @@
 # D3
 
-Original geometric, top-down browser ARPG. **Phase 3 — Rift engine** (v0.3.1).
+Original geometric, top-down browser ARPG. **Phase 4 — Items, inventory & economy** (v0.4.0).
+
+## Equipment generation preview
+
+The hub Item generation preview rolls two independent specimens of the selected subtype, level (1–80), rarity, element for magical weapons, and optional Glass modifier. The shared versioned item generator uses fixed subtype base stats and linear level scaling, independent 65/30/5 grade rolls within three-grade ranges, unique category-specific affixes, random accessory implicit properties and cosmetic variants, subtype block capped below 100%, and independent socket counts. Weapon damage adds each rounded attribute contribution to item base plus flat bonuses; per-hit family ability multipliers apply to this total. Safe previews are not real loot, inventory or equipment. The existing test kit remains authoritative for combat until equipment integration. The legendary unique-effect slot and gem/augment/durability lifecycle are reserved for later work. Sound effects and audio settings will be introduced separately.
 
 ## Run locally
 

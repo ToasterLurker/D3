@@ -21,7 +21,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.3.1';
+const BUILD_VERSION = '0.4.0';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -231,11 +231,11 @@ class ArenaScene extends Phaser.Scene {
     }
   }
   private frame(): InputFrame {
-    const editing=['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName??'');
+    const editing=!!document.querySelector('dialog[open]')||['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName??'');
     const down = (...names: string[]) => !editing&&names.some(k=>this.keys[k]?.isDown);
     let mx=Number(down('D','RIGHT'))-Number(down('A','LEFT'));
     let my=Number(down('S','DOWN'))-Number(down('W','UP'));
-    if(mx || my) this.touchTarget=null;
+    if(mx || my || editing) this.touchTarget=null;
     if(this.touchTarget){
       const dx=this.touchTarget.x-this.state.x,dy=this.touchTarget.y-this.state.y;
       const d=Math.hypot(dx,dy);
