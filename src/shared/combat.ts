@@ -7,10 +7,12 @@ import { abilities, abilityCooldown, statDamage, maxHealth, maxResource, POTION_
 import type { Loadout, Ability, Damage } from './combat-data.ts';
 import { STATUS_FOR, STATUS_ELEMENT, applyStatus, tickStatuses, movementFactor, attackFactor, damageFactor, conduitRadius, CONDUIT_DAMAGE } from './status.ts';
 import type { StatusState } from './status.ts';
+import { defenseFactor, statusImmune } from './defense.ts';
+import type { Defenses } from './defense.ts';
 export const BASE_ENEMIES=['swarmer','archer','soldier','brute'] as const;
 export type BaseEnemy=typeof BASE_ENEMIES[number];
 export type EnemyKind=BaseEnemy|'grunt'|'shooter'|'caster'|'support'|'boss';
-export interface EnemyTraits {inner?:BaseEnemy;tier?:number;element?:Damage;elite?:boolean;statusChance?:number}
+export interface EnemyTraits {inner?:BaseEnemy;tier?:number;element?:Damage;elite?:boolean;statusChance?:number;defenses?:Defenses}
 export type Shape='cone'|'circle'|'line';
 export interface Area {shape:Shape;x:number;y:number;angle:number;range:number;width:number}
 export interface Telegraph extends Area {start:number;growEnd:number;hitAt:number;damage:number;healing:boolean;parryable:boolean;status?:'poison';element?:Damage;projectile?:boolean;statusChance?:number}
@@ -19,7 +21,7 @@ export interface Channel {kind:'laser'|'whirlwind';slot:number;start:number;unti
 export interface Volley {slot:number;remaining:number;next:number}
 export interface Combatant {statuses?:StatusState;channel?:Channel;volley?:Volley;id:string;loadout:Loadout;hp:number;maxHp:number;resource:number;maxResource:number;ready:number[];parryUntil:number;blocking?:boolean;lastParryableHitAt?:number;guardUntil:number;dodgeUntil:number;potionAt:number;reloadUntil:number;lastCombat:number;poisonUntil:number;poisonNext:number;deadAt:number|null;interact:boolean;interactAt:number;revive:number;actions:number}
 export interface Projectile {id:number;x:number;y:number;angle:number;speed:number;remaining:number;damage:number;element:Damage;owner:string;radius:number;slow:boolean;poison:boolean;blastRadius?:number;hostile?:boolean;statusChance?:number}
-export type EffectKind='chain'|'swing'|'shot'|'burst'|'line'|'guard'|'parry'|'parried'|'blocked'|'parryFailed'|'dodge'|'hit'|'heal'|'enemyHit'|'death'|'evade'|'reload'|'revive';
+export type EffectKind='immune'|'chain'|'swing'|'shot'|'burst'|'line'|'guard'|'parry'|'parried'|'blocked'|'parryFailed'|'dodge'|'hit'|'heal'|'enemyHit'|'death'|'evade'|'reload'|'revive';
 export interface CombatEvent {id:number;t:number;kind:EffectKind;x:number;y:number;angle?:number;range?:number;width?:number;shape?:Shape;element?:Damage;actor?:string;target?:string;amount?:number;slot?:number;sequence?:number;parryFailure?:'early'|'late'|'missed';targetX?:number;targetY?:number}
 export interface Battle {time:number;enemies:Enemy[];players:Record<string,Combatant>;projectiles:Projectile[];events:CombatEvent[];nextId:number;bossSpawned:boolean;complete:boolean;scale:number;seed:number}
 export interface Actor {id:string;position:PlayerState}
@@ -46,11 +48,11 @@ export function enemy(id:string,kind:EnemyKind,x:number,y:number,scale:number,ti
  if(!Number.isInteger(tier)||tier<1)throw Error('Invalid enemy tier');
  if(traits.inner&&(traits.inner===kind||!(BASE_ENEMIES as readonly string[]).includes(kind)||!BASE_ENEMIES.includes(traits.inner)))throw Error('Invalid enemy shape combination');
  const maxHp=Math.round(s.hp*scale*tierMultiplier(tier));
- return {id,kind,...traits,tier,...(kind==='caster'?{modifier:'vampiric' as const}:{}),x,y,hp:maxHp,maxHp,radius:s.radius,angle:0,nextAt:time+650,stunUntil:0,slowUntil:0,poisonUntil:0,poisonNext:0,attack:null,pathAt:0,turn:0};
+ return {id,kind,...traits,tier,defenses:{physical:kind==='soldier'?15:kind==='brute'?30:0,...traits.defenses},...(kind==='caster'?{modifier:'vampiric' as const}:{}),x,y,hp:maxHp,maxHp,radius:s.radius,angle:0,nextAt:time+650,stunUntil:0,slowUntil:0,poisonUntil:0,poisonNext:0,attack:null,pathAt:0,turn:0};
 }
 export function newBattle(partySize=1):Battle{
  const scale=1+.5*(Math.min(4,Math.max(1,partySize))-1);
- return {time:0,enemies:[enemy('swarmer-1','swarmer',530,360,scale),enemy('swarmer-2','swarmer',870,560,scale),enemy('swarmer-3','swarmer',520,565,scale),enemy('archer-1','archer',980,365,scale),enemy('ranged-swarmer','swarmer',1010,560,scale,0,{inner:'archer',tier:2}),enemy('magic-archer','archer',920,475,scale,0,{element:'arcane',elite:true,statusChance:.25}),enemy('melee-archer','archer',610,580,scale,0,{inner:'swarmer',element:'fire',statusChance:.25}),enemy('soldier-1','soldier',580,300,scale),enemy('brute-1','brute',820,275,scale),enemy('ranged-brute','brute',1050,760,scale,0,{inner:'archer'}),enemy('slamming-soldier','soldier',820,660,scale,0,{inner:'brute',element:'frost',statusChance:.25})],players:{},projectiles:[],events:[],nextId:1,bossSpawned:false,complete:false,scale,seed:1337};
+ return {time:0,enemies:[enemy('swarmer-1','swarmer',530,360,scale),enemy('swarmer-2','swarmer',870,560,scale),enemy('swarmer-3','swarmer',520,565,scale),enemy('archer-1','archer',980,365,scale),enemy('ranged-swarmer','swarmer',1010,560,scale,0,{inner:'archer',tier:2}),enemy('magic-archer','archer',920,475,scale,0,{element:'arcane',elite:true,statusChance:.25}),enemy('melee-archer','archer',610,580,scale,0,{inner:'swarmer',element:'fire',statusChance:.25}),enemy('soldier-1','soldier',580,300,scale),enemy('brute-1','brute',820,275,scale),enemy('ranged-brute','brute',1050,760,scale,0,{inner:'archer'}),enemy('slamming-soldier','soldier',820,660,scale,0,{inner:'brute',element:'frost',statusChance:.25,defenses:{frost:50}})],players:{},projectiles:[],events:[],nextId:1,bossSpawned:false,complete:false,scale,seed:1337};
 }
 export function makeCombatant(id:string,loadout:Loadout):Combatant{
  const hp=maxHealth(loadout.stats),max=maxResource(loadout);
@@ -111,10 +113,10 @@ function moveEnemy(b:Battle,e:Enemy,target:{x:number;y:number},dt:number,retreat
 }
 function hurtEnemy(b:Battle,e:Enemy,n:number,owner:string,element:Damage,slow=false,poison=false,chance=0,dot=false){
  if(e.hp<=0)return false;
- const damage=Math.min(e.hp,Math.max(1,Math.round(n*damageFactor(e.statuses,b.time)*(!dot&&e.modifier==='shielded'&&e.stunUntil<=b.time?.75:1))));e.hp-=damage;
- if(slow)e.slowUntil=b.time+2300;
- if(poison){e.poisonUntil=b.time+2700;e.poisonNext=b.time+600;}
- if(e.hp>0&&chance>0&&random(b)<chance)applyStatus(e.statuses??={},STATUS_FOR[element],b.time,n,owner);
+ const damage=Math.min(e.hp,Math.max(1,Math.round(n*defenseFactor(e.defenses,element)*damageFactor(e.statuses,b.time)*(!dot&&e.modifier==='shielded'&&e.stunUntil<=b.time?.75:1))));e.hp-=damage;
+ if(slow&&!statusImmune(e.defenses,'frost'))e.slowUntil=b.time+2300;
+ if(poison&&!statusImmune(e.defenses,'poison')){e.poisonUntil=b.time+2700;e.poisonNext=b.time+600;}
+ if(e.hp>0&&chance>0&&random(b)<chance){if(statusImmune(e.defenses,element))emit(b,{kind:'immune',x:e.x,y:e.y,target:e.id,element});else applyStatus(e.statuses??={},STATUS_FOR[element],b.time,n,owner);}
  emit(b,{kind:'hit',x:e.x,y:e.y,amount:damage,target:e.id,actor:owner,element});
  const p=b.players[owner];if(p){p.lastCombat=b.time;if(!dot&&p.loadout.kit==='warrior')p.resource=Math.min(p.maxResource,p.resource+7);}
  if(e.hp===0){e.attack=null;e.statuses=undefined;emit(b,{kind:'death',x:e.x,y:e.y,target:e.id});}
@@ -135,14 +137,15 @@ function hurtPlayer(b:Battle,a:Actor,p:Combatant,n:number,attacker?:Enemy,parrya
  if(!dot&&attacker&&random(b)<Math.min(.18,p.loadout.stats.dex*.003)){emit(b,{kind:'evade',...loc,target:a.id});return false;}
  // The shield mitigates attack damage, not status attacks or periodic status damage.
  const block=!dot&&a.position.blocking&&attacker&&!status?Math.max(0,Math.min(.99,shieldBlock(p.loadout))):0;
- const mitigated=Math.max(1,Math.round(n*damageFactor(p.statuses,b.time)*(block?1-block:!dot&&p.guardUntil>b.time?.5:1)));
+ const afterDefense=n*defenseFactor(p.loadout.defenses,element)*damageFactor(p.statuses,b.time);
+ const mitigated=Math.max(1,Math.round(afterDefense*(block?1-block:!dot&&p.guardUntil>b.time?.5:1)));
  const damage=Math.min(p.hp,mitigated);
- if(block>0)emit(b,{kind:'blocked',...loc,actor:a.id,target:attacker?.id,amount:Math.max(0,Math.round(n)-mitigated)});
+ if(block>0)emit(b,{kind:'blocked',...loc,actor:a.id,target:attacker?.id,amount:Math.max(0,Math.round(afterDefense)-mitigated)});
  if(parryable&&attacker)p.lastParryableHitAt=impactAt;
  p.hp-=damage;if(!dot&&attacker?.modifier==='vampiric'){const amount=Math.min(attacker.maxHp-attacker.hp,Math.ceil(damage*.40));if(amount>0){attacker.hp+=amount;emit(b,{kind:'heal',x:attacker.x,y:attacker.y,amount,target:attacker.id});}}p.lastCombat=b.time;p.revive=0;if(p.interact)for(const other of Object.values(b.players))if(other.hp<=0)other.revive=0;p.interact=false;
  if(!dot&&p.loadout.kit==='warrior')p.resource=Math.min(p.maxResource,p.resource+10);
- if(status){p.poisonUntil=b.time+3000;p.poisonNext=b.time+600;}
- if(p.hp>0&&chance>0&&random(b)<chance){applyStatus(p.statuses??={},STATUS_FOR[element],b.time,n,attacker?.id??'');a.position.moveFactor=movementFactor(p.statuses,b.time);}
+ if(status&&!statusImmune(p.loadout.defenses,'poison')){p.poisonUntil=b.time+3000;p.poisonNext=b.time+600;}
+ if(p.hp>0&&chance>0&&random(b)<chance){if(statusImmune(p.loadout.defenses,element))emit(b,{kind:'immune',...loc,target:a.id,element});else {applyStatus(p.statuses??={},STATUS_FOR[element],b.time,n,attacker?.id??'');a.position.moveFactor=movementFactor(p.statuses,b.time);}}
  emit(b,{kind:'hit',...loc,amount:damage,target:a.id,element});
  if(p.hp===0){p.statuses=undefined;a.position.moveFactor=1;p.channel=undefined;p.volley=undefined;p.deadAt=b.time;p.revive=0;p.blocking=false;a.position.blocking=false;a.position.downed=true;if(a.position.dodge)a.position.dodge.ticks=0;emit(b,{kind:'death',...loc,target:a.id});}
  return true;
@@ -152,9 +155,9 @@ function enemyHits(b:Battle,targets:Enemy[],damage:number,owner:string,element:D
  const visited=new Set(targets.map(e=>e.id));
  const origins:{e:Enemy;radius:number}[]=[];
  for(const e of targets){
-  const previous=conduitRadius(e.statuses,b.time);
+  const previous=statusImmune(e.defenses,'lightning')?0:conduitRadius(e.statuses,b.time);
   if(hurtEnemy(b,e,damage,owner,element,slow,poison,chance)&&element==='lightning'){
-   const radius=Math.max(previous,conduitRadius(e.statuses,b.time));if(radius)origins.push({e,radius});
+   const radius=Math.max(previous,statusImmune(e.defenses,'lightning')?0:conduitRadius(e.statuses,b.time));if(radius)origins.push({e,radius});
   }
  }
  for(const {e,radius} of origins)for(const next of b.enemies){
@@ -167,9 +170,9 @@ function enemyHits(b:Battle,targets:Enemy[],damage:number,owner:string,element:D
 function playerHits(b:Battle,targets:Actor[],actors:Actor[],damage:number,attacker:Enemy|undefined,element:Damage,chance=0,parryable=false,status?:'poison',impactAt=b.time){
  const visited=new Set(targets.map(a=>a.id));
  const origins:{a:Actor;radius:number}[]=[];
- for(const a of targets){const p=b.players[a.id];if(!p)continue;const previous=conduitRadius(p.statuses,b.time);
+ for(const a of targets){const p=b.players[a.id];if(!p)continue;const previous=statusImmune(p.loadout.defenses,'lightning')?0:conduitRadius(p.statuses,b.time);
   if(hurtPlayer(b,a,p,damage,attacker,parryable,status,impactAt,element,chance)&&element==='lightning'){
-   const radius=Math.max(previous,conduitRadius(p.statuses,b.time));if(radius)origins.push({a,radius});
+   const radius=Math.max(previous,statusImmune(p.loadout.defenses,'lightning')?0:conduitRadius(p.statuses,b.time));if(radius)origins.push({a,radius});
   }
  }
  for(const {a,radius} of origins)for(const next of actors){
@@ -220,6 +223,9 @@ function restore(b:Battle,a:Actor,p:Combatant,checkpoint:boolean){
  const next=combatPosition(checkpoint?createPlayer():a.position,p.loadout.stats.dex,blockMask(p.loadout));Object.assign(a.position,next);
  emit(b,{kind:'revive',x:a.position.x,y:a.position.y,target:a.id});
 }
+function clearImmune(s:StatusState|undefined,defenses:Defenses|undefined){
+ if(s)for(const k of Object.keys(s) as (keyof StatusState)[])if(statusImmune(defenses,STATUS_ELEMENT[k]))delete s[k];
+}
 function updateRoom(b:Battle,actors:Actor[],dt:number){
  b.time+=dt;
  const alive=actors.filter(a=>b.players[a.id]?.hp>0);
@@ -232,6 +238,7 @@ function updateRoom(b:Battle,actors:Actor[],dt:number){
    else if(p.deadAt!==null&&b.time-p.deadAt>=5000)restore(b,a,p,true);
    continue;
   }
+  clearImmune(p.statuses,p.loadout.defenses);if(statusImmune(p.loadout.defenses,'poison'))p.poisonUntil=0;
   if(p.poisonUntil>b.time&&p.poisonNext<=b.time){p.poisonNext=b.time+600;hurtPlayer(b,a,p,3,undefined,false,undefined,b.time,'poison',0,true);}
   tickStatuses(p.statuses,b.time,(k,st)=>hurtPlayer(b,a,p,st.damage,undefined,false,undefined,b.time,STATUS_ELEMENT[k],0,true));
   a.position.moveFactor=movementFactor(p.statuses,b.time);
@@ -253,6 +260,7 @@ function updateRoom(b:Battle,actors:Actor[],dt:number){
  }
  for(const e of b.enemies){
   if(e.hp<=0)continue;
+  clearImmune(e.statuses,e.defenses);if(statusImmune(e.defenses,'poison'))e.poisonUntil=0;if(statusImmune(e.defenses,'frost'))e.slowUntil=0;
   if(e.poisonUntil>b.time&&e.poisonNext<=b.time){e.poisonNext=b.time+600;hurtEnemy(b,e,5,'','poison',false,false,0,true);}
   tickStatuses(e.statuses,b.time,(k,st)=>hurtEnemy(b,e,st.damage,st.owner,STATUS_ELEMENT[k],false,false,0,true));if(e.hp<=0)continue;
   if(e.stunUntil>b.time){e.attack=null;continue;}

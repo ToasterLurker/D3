@@ -93,7 +93,7 @@ test('ally revive requires continuous nearby interaction',()=>{
 });
 
 test('shielded elite resists damage unless staggered, vampiric caster heals on hit',()=>{
- const {b,p,a}=setup();const brute=enemy('legacy-brute','brute',760,460,1),caster=enemy('legacy-caster','caster',800,460,1);brute.modifier='shielded';b.enemies=[brute,caster];place(brute,760,460);const hp=brute.hp;
+ const {b,p,a}=setup();const brute=enemy('legacy-brute','brute',760,460,1,0,{defenses:{physical:0}}),caster=enemy('legacy-caster','caster',800,460,1);brute.modifier='shielded';b.enemies=[brute,caster];place(brute,760,460);const hp=brute.hp;
  act(b,a,p,Action.Primary);assert.equal(hp-brute.hp,17);
  brute.stunUntil=2000;tick(b,[a],500);const after=brute.hp;act(b,a,p,Action.Primary);assert.equal(after-brute.hp,23);
  place(caster,800,460);caster.hp=10;

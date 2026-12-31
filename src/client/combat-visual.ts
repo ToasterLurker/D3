@@ -94,10 +94,10 @@ export class CombatVisual{
   const born=performance.now(),fx={event,born};this.fx.push(fx);if(this.fx.length>90)this.fx.shift();
   if(event.actor&&['parry','parried','parryFailed'].includes(event.kind))this.parries.set(event.actor,fx);
   if(event.actor&&['swing','shot','burst','line','guard','parry'].includes(event.kind)&&event.slot!==undefined)this.poses.set(event.actor,fx);
-  if(['hit','heal','evade','parried','parryFailed','blocked','revive'].includes(event.kind)){
-   const text=event.kind==='hit'?String(event.amount??0):event.kind==='heal'?'+'+event.amount:event.kind==='blocked'?'BLOCK':event.kind==='parried'?'SUCCESS':event.kind==='parryFailed'?(event.parryFailure==='early'?'TOO EARLY':event.parryFailure==='late'?'TOO LATE':'MISSED'):event.kind==='evade'?'EVADE':'REVIVED';
-   const tint=event.kind==='heal'||event.kind==='revive'?'#9ceca6':event.kind==='parried'?'#61f29b':event.kind==='parryFailed'?'#ff656d':event.kind==='blocked'?'#8bcaff':event.kind==='evade'?'#a8e0f9':event.target===this.self?'#ff8d91':'#fff0d1';
-   const y=event.y-(event.kind==='blocked'?49:30);
+  if(['hit','heal','evade','parried','parryFailed','blocked','immune','revive'].includes(event.kind)){
+   const text=event.kind==='hit'?String(event.amount??0):event.kind==='heal'?'+'+event.amount:event.kind==='immune'?'IMMUNE':event.kind==='blocked'?'BLOCK':event.kind==='parried'?'SUCCESS':event.kind==='parryFailed'?(event.parryFailure==='early'?'TOO EARLY':event.parryFailure==='late'?'TOO LATE':'MISSED'):event.kind==='evade'?'EVADE':'REVIVED';
+   const tint=event.kind==='heal'||event.kind==='revive'?'#9ceca6':event.kind==='parried'?'#61f29b':event.kind==='parryFailed'?'#ff656d':event.kind==='immune'?'#f5d98f':event.kind==='blocked'?'#8bcaff':event.kind==='evade'?'#a8e0f9':event.target===this.self?'#ff8d91':'#fff0d1';
+   const y=event.y-(event.kind==='blocked'||event.kind==='immune'?49:30);
    const obj=this.scene.add.text(event.x,y,text,{fontSize:'17px',fontStyle:'bold',color:tint,stroke:'#15191d',strokeThickness:3}).setOrigin(.5).setDepth(7);
    this.floaters.push({obj,y,start:born});if(this.floaters.length>50)this.floaters.shift()?.obj.destroy();
   }

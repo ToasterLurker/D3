@@ -1,3 +1,5 @@
+import { DEFENSE_TYPES, SANDBOX_MAX_DEFENSE, defenseReduction, statusImmune } from '../shared/defense.ts';
+import type { Defenses } from '../shared/defense.ts';
 import { HUB, PALETTE } from '../shared/multiplayer.ts';
 import type { WorldView, ServerMessage, Presence } from '../shared/multiplayer.ts';
 import { DEFAULT_LOADOUT, WEAPONS, KITS, ONE_HANDED, twoHanded, abilities, shieldBlock, ELEMENTS, magical } from '../shared/combat-data.ts';
@@ -133,8 +135,17 @@ export class Network {
       };main.select.onchange=refresh;off.select.onchange=refresh;kit.select.onchange=refresh;mainElement.select.onchange=refresh;offElement.select.onchange=refresh;refresh();
       const stats=el('div','','stats-fields'),inputs={} as Record<'str'|'dex'|'int',HTMLInputElement>;
       for(const key of ['str','dex','int'] as const){const label=el('label',key.toUpperCase()),input=document.createElement('input');input.type='number';input.min='0';input.max='50';input.step='1';input.value=String(l.stats[key]);input.setAttribute('aria-label',key.toUpperCase());inputs[key]=input;label.append(input);stats.append(label);}
+      const defensesPanel=document.createElement('details');defensesPanel.className='defense-settings';defensesPanel.append(el('summary','Defense ratings'));
+      const defenseGrid=el('div','','kit-choice'),defenseInputs={} as Record<keyof Defenses,HTMLInputElement>;
+      for(const type of DEFENSE_TYPES){
+        const label=el('label',type==='physical'?'Armor':type[0].toUpperCase()+type.slice(1)+' resistance'),input=document.createElement('input'),preview=el('small','');
+        input.type='number';input.min='0';input.max=String(SANDBOX_MAX_DEFENSE);input.step='any';input.value=String(l.defenses?.[type]??0);input.setAttribute('aria-label',label.textContent!);
+        const update=()=>{const d={[type]:Math.max(0,Number(input.value)||0)};preview.textContent=(defenseReduction(d,type)*100).toFixed(2)+'% reduction'+(statusImmune(d,type)?' · Immune':'');};
+        input.oninput=update;update();defenseInputs[type]=input;label.append(input,preview);defenseGrid.append(label);
+      }
+      defensesPanel.append(defenseGrid);
       const saveKit=button('Apply kit',()=>{});saveKit.type='submit';
-      kitForm.append(stats,saveKit);kitForm.onsubmit=e=>{e.preventDefault();const loadout:Loadout={...selected(),stats:{str:Number(inputs.str.value),dex:Number(inputs.dex.value),int:Number(inputs.int.value)}};this.command('loadout',{loadout});};
+      kitForm.append(stats,defensesPanel,saveKit);kitForm.onsubmit=e=>{e.preventDefault();const defenses:Defenses={};for(const type of DEFENSE_TYPES)defenses[type]=Number(defenseInputs[type].value);const loadout:Loadout={...selected(),defenses,stats:{str:Number(inputs.str.value),dex:Number(inputs.dex.value),int:Number(inputs.int.value)}};this.command('loadout',{loadout});};
       root.append(kitForm,el('p','Temporary stats and weapon abilities; class skills are not equipped.'));
     }
     const p=w.party;

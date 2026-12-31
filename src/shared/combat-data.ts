@@ -1,4 +1,6 @@
 import { Action } from './protocol.ts';
+import { validDefenses } from './defense.ts';
+import type { Defenses } from './defense.ts';
 export type Attribute='str'|'dex'|'int';
 export type Grade='S'|'A'|'B'|'C'|'D'|'F';
 export type Damage='physical'|'fire'|'frost'|'lightning'|'poison'|'arcane';
@@ -9,7 +11,7 @@ export const magical=(weapon:Weapon|null)=>weapon==='wand'||weapon==='staff';
 export type OneHanded=Exclude<Weapon,'bow'|'staff'|'greatsword'>;
 export type Kit='warrior'|'ranger'|'elemental'|'arcane';
 export interface Attributes {str:number;dex:number;int:number}
-export interface Loadout {mainHand:Weapon;offHand:OneHanded|null;kit:Kit;stats:Attributes;mainElement?:Element;offElement?:Element;mainStatusChance?:number;offStatusChance?:number}
+export interface Loadout {mainHand:Weapon;offHand:OneHanded|null;kit:Kit;stats:Attributes;mainElement?:Element;offElement?:Element;mainStatusChance?:number;offStatusChance?:number;defenses?:Defenses}
 export const DEFAULT_LOADOUT:Loadout={mainHand:'sword',offHand:'sword',kit:'warrior',stats:{str:10,dex:10,int:10}};
 export const ONE_HANDED:OneHanded[]=['sword','wand','crossbow','buckler','shield'];
 export const WEAPONS:Weapon[]=[...ONE_HANDED,'greatsword','bow','staff'];
@@ -23,7 +25,7 @@ export const GRADE:Record<Grade,number>={S:.75,A:.50,B:.35,C:.20,D:.15,F:.10};
 export function validLoadout(value:unknown):value is Loadout{
   if(!value||typeof value!=='object')return false;
   const v=value as Loadout;
-  return WEAPONS.includes(v.mainHand)&&(twoHanded(v.mainHand)?v.offHand===null:v.offHand===null||ONE_HANDED.includes(v.offHand))&&(v.mainElement===undefined||ELEMENTS.includes(v.mainElement))&&(v.offElement===undefined||ELEMENTS.includes(v.offElement))&&[v.mainStatusChance,v.offStatusChance].every(n=>n===undefined||(Number.isFinite(n)&&n>=0&&n<=1))&&KITS.includes(v.kit)&&!!v.stats&&(['str','dex','int'] as const).every(k=>Number.isInteger(v.stats[k])&&v.stats[k]>=0&&v.stats[k]<=50);
+  return WEAPONS.includes(v.mainHand)&&(twoHanded(v.mainHand)?v.offHand===null:v.offHand===null||ONE_HANDED.includes(v.offHand))&&(v.mainElement===undefined||ELEMENTS.includes(v.mainElement))&&(v.offElement===undefined||ELEMENTS.includes(v.offElement))&&[v.mainStatusChance,v.offStatusChance].every(n=>n===undefined||(Number.isFinite(n)&&n>=0&&n<=1))&&(v.defenses===undefined||validDefenses(v.defenses))&&KITS.includes(v.kit)&&!!v.stats&&(['str','dex','int'] as const).every(k=>Number.isInteger(v.stats[k])&&v.stats[k]>=0&&v.stats[k]<=50);
 }
 // Preserve existing guests and checkpointed loadouts from v0.2.1.
 export function normalizeLoadout(value:unknown):Loadout{
