@@ -11,11 +11,13 @@ export interface PlayerState {
   angle: number;
   dodge?:DodgeState;
   downed?:boolean;
+  blockMask?:number;
+  blocking?:boolean;
 }
 export function createPlayer(): PlayerState {
   return { ...ARENA.spawn, angle: 0 };
 }
-export function combatPosition(p:PlayerState,dex:number):PlayerState{return {...p,downed:false,dodge:{charges:dodgeCharges(dex),max:dodgeCharges(dex),recharge:0,rechargeTicks:Math.round(dodgeRecharge(dex)*60/1000),ticks:0,dx:0,dy:0,pressed:false}};}
+export function combatPosition(p:PlayerState,dex:number,blockMask=0):PlayerState{return {...p,downed:false,blockMask,blocking:false,dodge:{charges:dodgeCharges(dex),max:dodgeCharges(dex),recharge:0,rechargeTicks:Math.round(dodgeRecharge(dex)*60/1000),ticks:0,dx:0,dy:0,pressed:false}};}
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 export function circleOverlapsRect(x: number, y: number, r: number, rect: Rect): boolean {
   const cx = clamp(x, rect.x, rect.x + rect.width);
@@ -31,14 +33,16 @@ export function canOccupy(x: number, y: number, r = ARENA.radius as number): boo
 export function stepPlayer(player: PlayerState, input: InputFrame, seconds: number): PlayerState {
   if (!Number.isFinite(seconds) || seconds <= 0) return { ...player };
   const dt = Math.min(seconds, 1 / 15);
-  if(player.downed)return {...player};
+  if(player.downed)return {...player,blocking:false};
   const axes = Math.max(1, Math.hypot(input.moveX, input.moveY));
   let vx=input.moveX/axes*ARENA.speed,vy=input.moveY/axes*ARENA.speed;
+  const blocking=!!((player.blockMask??0)&input.actions)&&!(player.dodge?.ticks);
+  if(blocking){vx*=.5;vy*=.5;}
   const dodge=player.dodge?{...player.dodge}:undefined;
   if(dodge){
     if(dodge.charges<dodge.max){dodge.recharge++;if(dodge.recharge>=dodge.rechargeTicks){dodge.recharge=0;dodge.charges++;}}
     const pressed=!!(input.actions&Action.Dodge);
-    if(pressed&&!dodge.pressed&&dodge.charges>0&&dodge.ticks===0){
+    if(!blocking&&pressed&&!dodge.pressed&&dodge.charges>0&&dodge.ticks===0){
       const d=Math.hypot(input.moveX,input.moveY),a=d>0.01?Math.atan2(input.moveY,input.moveX):Math.atan2(input.aimY-player.y,input.aimX-player.x);
       dodge.charges--;dodge.ticks=DODGE_TICKS;dodge.dx=Math.cos(a);dodge.dy=Math.sin(a);
     }
@@ -59,5 +63,5 @@ export function stepPlayer(player: PlayerState, input: InputFrame, seconds: numb
     if (canOccupy(x, ny)) y = ny;
   }
   if (Math.hypot(input.aimX - x, input.aimY - y) > 0.001) angle = Math.atan2(input.aimY - y, input.aimX - x);
-  return { ...player,x,y,angle,...(dodge?{dodge}:{}) };
+  return { ...player,x,y,angle,blocking,...(dodge?{dodge}:{}) };
 }

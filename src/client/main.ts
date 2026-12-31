@@ -17,7 +17,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.2.1';
+const BUILD_VERSION = '0.2.2';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -121,7 +121,7 @@ class ArenaScene extends Phaser.Scene {
     });
     net.onWorld=(w,previous)=>{
       const own=w.players.find(p=>p.id===w.self.id);
-      if(own&&(!previous||previous.room!==w.room)){this.state={x:own.x,y:own.y,angle:own.angle,dodge:own.dodge,downed:own.downed};this.combat.clear();this.actionPulse=0;this.touchActions=0;this.touchTarget=null;this.prediction.clear();this.visualOffset={x:0,y:0};this.feedback=[];}
+      if(own&&(!previous||previous.room!==w.room)){this.state={x:own.x,y:own.y,angle:own.angle,dodge:own.dodge,downed:own.downed,blockMask:own.blockMask,blocking:own.blocking};this.combat.clear();this.actionPulse=0;this.touchActions=0;this.touchTarget=null;this.prediction.clear();this.visualOffset={x:0,y:0};this.feedback=[];}
       const ids=new Set(w.players.filter(p=>p.id!==w.self.id).map(p=>p.id));
       for(const [id,r] of this.others)if(!ids.has(id)){r.name.destroy();this.others.delete(id);}
       for(const p of w.players)if(p.id!==w.self.id)this.updateRemote(p);
@@ -138,12 +138,12 @@ class ArenaScene extends Phaser.Scene {
         const dx=this.state.x+this.visualOffset.x-corrected.x;
         const dy=this.state.y+this.visualOffset.y-corrected.y;
         this.visualOffset=Math.hypot(dx,dy)<=40?{x:dx,y:dy}:{x:0,y:0};
-        this.state={x:corrected.x,y:corrected.y,angle:this.state.angle,dodge:corrected.dodge,downed:corrected.downed};
+        this.state={x:corrected.x,y:corrected.y,angle:this.state.angle,dodge:corrected.dodge,downed:corrected.downed,blockMask:corrected.blockMask,blocking:corrected.blocking};
       }
       else this.updateRemote(p);
     };
     net.onCombat=(v)=>{if(net.world){this.combat.receive(v,net.world.self.id);const own=v.players.find(p=>p.id===net.world?.self.id);if(own)this.state.downed=own.hp<=0;}};
-    net.onDisconnect=()=>{this.combat.clear();this.state.dodge=undefined;this.state.downed=false;
+    net.onDisconnect=()=>{this.combat.clear();this.state.dodge=undefined;this.state.downed=false;this.state.blockMask=0;this.state.blocking=false;
       for(const r of this.others.values())r.name.destroy();this.others.clear();this.prediction.clear();this.visualOffset={x:0,y:0};
       $('world-title').textContent='Offline practice';$('room-label').textContent='OFFLINE';
       $<HTMLButtonElement>('reset').hidden=false;
@@ -276,7 +276,7 @@ class ArenaScene extends Phaser.Scene {
       g.fillStyle(parseInt(t.color.slice(1),16),1).fillCircle(p.x,p.y,ARENA.radius);
       g.lineStyle(2,0xc7e2db,0.9).strokeCircle(p.x,p.y,ARENA.radius);
       this.combat.drawWeapon(g,t.id,p.x,p.y,p.angle);
-      this.combat.drawPlayerStatus(g,t.id,p.x,p.y,!!t.dodge?.ticks,p.angle);
+      this.combat.drawPlayerStatus(g,t.id,p.x,p.y,!!t.dodge?.ticks,p.angle,!!t.blocking);
       r.name.setPosition(p.x,p.y-33);
     }
   }
@@ -290,7 +290,7 @@ class ArenaScene extends Phaser.Scene {
     g.lineStyle(2,0xc7f5e6,1).strokeCircle(x,y,ARENA.radius);
     const f={x:Math.cos(angle),y:Math.sin(angle)},s={x:-f.y,y:f.x};
     this.combat.drawWeapon(g,net.world?.self.id??'',x,y,angle,net.world?.loadout??DEFAULT_LOADOUT);
-    this.combat.drawPlayerStatus(g,net.world?.self.id??'',x,y,!!this.state.dodge?.ticks,angle);
+    this.combat.drawPlayerStatus(g,net.world?.self.id??'',x,y,!!this.state.dodge?.ticks,angle,!!this.state.blocking);
     g.fillStyle(0x203730,1).fillPoints([
       {x:x+f.x*10,y:y+f.y*10},{x:x-f.x*3+s.x*5,y:y-f.y*3+s.y*5},{x:x-f.x*3-s.x*5,y:y-f.y*3-s.y*5}
     ],true);

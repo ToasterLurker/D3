@@ -7,7 +7,7 @@ import { isInputFrame } from '../shared/protocol.ts';
 import type { InputFrame } from '../shared/protocol.ts';
 import { applyInputBatch, initialBudget, isInputBatch } from '../shared/prediction.ts';
 import type { TickBudget } from '../shared/prediction.ts';
-import { DEFAULT_LOADOUT, validLoadout } from '../shared/combat-data.ts';
+import { DEFAULT_LOADOUT, validLoadout, normalizeLoadout, blockMask } from '../shared/combat-data.ts';
 import type { Loadout } from '../shared/combat-data.ts';
 import { newBattle, addCombatant, advanceBattle, combatInput, combatView } from '../shared/combat.ts';
 import type { Battle } from '../shared/combat.ts';
@@ -21,7 +21,7 @@ export default {
   async fetch(req:Request,env:Env):Promise<Response>{
     const url=new URL(req.url);
     if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);
-    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:2,version:'0.2.1'});
+    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:2,version:'0.2.2'});
     if(!((url.pathname==='/api/session'&&req.method==='POST')||(url.pathname==='/api/socket'&&req.method==='GET'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')))return json({error:'Not found'},404);
     if(req.headers.get('Origin')!==url.origin)return json({error:'Origin rejected'},403);
     return env.WORLD.get(env.WORLD.idFromName('phase-one-world')).fetch(req);
@@ -39,7 +39,7 @@ export class GameWorld extends DurableObject<Env>{
       this.book=new PartyBook(await ctx.storage.get<PartyData>('parties'));
       for(const ws of ctx.getWebSockets()){
         const a=ws.deserializeAttachment() as Attachment|null;
-        if(a){const c={...a,ws};this.connected.set(a.profile.id,c);this.profiles.set(a.profile.id,a.profile);}
+        if(a){const c={...a,loadout:normalizeLoadout(a.loadout),ws};this.connected.set(a.profile.id,c);this.profiles.set(a.profile.id,a.profile);}
       }
       for(const c of this.connected.values())if(c.room!==HUB)await this.ensureBattle(c);
     });
@@ -53,7 +53,8 @@ export class GameWorld extends DurableObject<Env>{
       this.battles.set(c.room,entry);
     }
     const p=addCombatant(entry.battle,c.profile.id,c.loadout??DEFAULT_LOADOUT);
-    if(!c.position.dodge)c.position=combatPosition(c.position,p.loadout.stats.dex);
+    if(!c.position.dodge)c.position=combatPosition(c.position,p.loadout.stats.dex,blockMask(p.loadout));
+    c.position.blockMask=blockMask(p.loadout);c.position.blocking=false;p.blocking=false;
     c.position.downed=p.hp<=0;p.interact=false;p.actions=0;
     this.attach(c);
     return entry;
@@ -124,7 +125,7 @@ export class GameWorld extends DurableObject<Env>{
     const active=this.book.party(profile.id)?.active;
     const room=saved?.room===active&&active?active:HUB;
     const position=saved?.room===room?saved.position:createPlayer();
-    const loadout=previous?.loadout??await this.ctx.storage.get<Loadout>('loadout:'+profile.id)??DEFAULT_LOADOUT;
+    const loadout=normalizeLoadout(previous?.loadout??await this.ctx.storage.get<unknown>('loadout:'+profile.id));
     const pair=new WebSocketPair(),[client,server]=Object.values(pair);
     this.ctx.acceptWebSocket(server);
     const c:Connection={profile,room,position,seq:-1,lastAt:Date.now(),previous:null,commandAt:0,loadout,ws:server};
@@ -201,7 +202,7 @@ export class GameWorld extends DurableObject<Env>{
       if(now-c.lastAt<35)return;
       c.mode='legacy';
       if(c.room!==HUB)this.advanceRoom(c.room,now);
-      c.position=moveAuthoritative(c.position,{...m.frame,moveX:c.previous?.moveX??0,moveY:c.previous?.moveY??0},now-c.lastAt);
+      c.position=moveAuthoritative(c.position,{...m.frame,actions:0,moveX:c.previous?.moveX??0,moveY:c.previous?.moveY??0},now-c.lastAt);
       c.seq=m.frame.sequence;c.lastAt=now;c.previous=m.frame;this.attach(c);
       for(const other of this.connected.values())if(other.room===c.room)this.send(other,{type:'position',player:this.presence(c),sequence:c.seq,room:c.room});
       if(c.room!==HUB){this.sendBattle(c.room,now);await this.saveBattle(c.room);}

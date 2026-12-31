@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { Action } from '../shared/protocol.ts';
 import type { InputFrame } from '../shared/protocol.ts';
 import type { PlayerState } from '../shared/simulation.ts';
-import { abilities, abilityCooldown, SLOT_ACTIONS, SLOT_KEYS, resourceName, DEFAULT_LOADOUT, PARRY_WINDOW } from '../shared/combat-data.ts';
+import { abilities, abilityCooldown, SLOT_KEYS, slotTriggered, shieldBlock, twoHanded, resourceName, DEFAULT_LOADOUT, PARRY_WINDOW } from '../shared/combat-data.ts';
 import type { Loadout, Damage, Weapon } from '../shared/combat-data.ts';
 import { telegraphStage } from '../shared/combat.ts';
 import type { CombatView, CombatEvent, Area, Enemy, Combatant } from '../shared/combat.ts';
@@ -85,21 +85,22 @@ export class CombatVisual{
   const born=performance.now(),fx={event,born};this.fx.push(fx);if(this.fx.length>90)this.fx.shift();
   if(event.actor&&['parry','parried','parryFailed'].includes(event.kind))this.parries.set(event.actor,fx);
   if(event.actor&&['swing','shot','burst','line','guard','parry'].includes(event.kind)&&event.slot!==undefined)this.poses.set(event.actor,fx);
-  if(['hit','heal','evade','parried','parryFailed','revive'].includes(event.kind)){
-   const text=event.kind==='hit'?String(event.amount??0):event.kind==='heal'?'+'+event.amount:event.kind==='parried'?'SUCCESS':event.kind==='parryFailed'?(event.parryFailure==='early'?'TOO EARLY':event.parryFailure==='late'?'TOO LATE':'MISSED'):event.kind==='evade'?'EVADE':'REVIVED';
-   const tint=event.kind==='heal'||event.kind==='revive'?'#9ceca6':event.kind==='parried'?'#61f29b':event.kind==='parryFailed'?'#ff656d':event.kind==='evade'?'#a8e0f9':event.target===this.self?'#ff8d91':'#fff0d1';
-   const obj=this.scene.add.text(event.x,event.y-30,text,{fontSize:'17px',fontStyle:'bold',color:tint,stroke:'#15191d',strokeThickness:3}).setOrigin(.5).setDepth(7);
-   this.floaters.push({obj,y:event.y-30,start:born});if(this.floaters.length>50)this.floaters.shift()?.obj.destroy();
+  if(['hit','heal','evade','parried','parryFailed','blocked','revive'].includes(event.kind)){
+   const text=event.kind==='hit'?String(event.amount??0):event.kind==='heal'?'+'+event.amount:event.kind==='blocked'?'BLOCK':event.kind==='parried'?'SUCCESS':event.kind==='parryFailed'?(event.parryFailure==='early'?'TOO EARLY':event.parryFailure==='late'?'TOO LATE':'MISSED'):event.kind==='evade'?'EVADE':'REVIVED';
+   const tint=event.kind==='heal'||event.kind==='revive'?'#9ceca6':event.kind==='parried'?'#61f29b':event.kind==='parryFailed'?'#ff656d':event.kind==='blocked'?'#8bcaff':event.kind==='evade'?'#a8e0f9':event.target===this.self?'#ff8d91':'#fff0d1';
+   const y=event.y-(event.kind==='blocked'?49:30);
+   const obj=this.scene.add.text(event.x,y,text,{fontSize:'17px',fontStyle:'bold',color:tint,stroke:'#15191d',strokeThickness:3}).setOrigin(.5).setDepth(7);
+   this.floaters.push({obj,y,start:born});if(this.floaters.length>50)this.floaters.shift()?.obj.destroy();
   }
  }
  predict(f:InputFrame,state:PlayerState){
   const p=this.player;if(!p||p.hp<=0){this.predictedActions=f.actions;return;}
   const pressed=f.actions&~this.predictedActions;this.predictedActions=f.actions;
-  if(p.reloadUntil>this.time)return;
+  if(state.blocking||p.reloadUntil>this.time)return;
   const slots=abilities(p.loadout),now=performance.now();
   for(const i of [1,2,3,4,5,0]){
-   if(!((i===0?f.actions:pressed)&SLOT_ACTIONS[i]))continue;
    const a=slots[i];
+   if(a.kind==='block'||a.kind==='none'||!slotTriggered(a,i,f.actions,pressed))continue;
    if(this.predictedReady[i]>now||p.ready[i]>this.time+70||p.resource<a.cost)continue;
    this.predictedReady[i]=now+abilityCooldown(p.loadout,a,i);this.predictedKeys.set(f.sequence,now);
    const angle=state.angle,kind=a.kind==='sweep'?'swing':a.kind==='shot'||a.kind==='reloadShot'?'shot':a.kind;
@@ -110,11 +111,12 @@ export class CombatVisual{
   }
  }
  drawWeapon(g:Phaser.GameObjects.Graphics,id:string,x:number,y:number,angle:number,loadout:Loadout=DEFAULT_LOADOUT){
-  const weapon=(this.view?.players.find(p=>p.id===id)?.loadout??loadout).weapon;
+  const equipped=this.view?.players.find(p=>p.id===id)?.loadout??loadout;
   const pose=this.poses.get(id),v=pose?Math.min(1,(performance.now()-pose.born)/260):1;
+  const draw=(weapon:Weapon,hand:number)=>{
   let a=angle,extension=0;
-  if(pose&&v<1){const e=pose.event;if(e.kind==='swing'){const w=e.width&&e.width>=Math.PI?Math.PI:1.4;a=(e.angle??angle)-w+v*2*w;extension=Math.sin(v*Math.PI)*6;}else extension=Math.sin(v*Math.PI)*-8;}
-  const c=Math.cos(a),s=Math.sin(a),side={x:-s,y:c},bx=x+c*(14+extension)+side.x*12,by=y+s*(14+extension)+side.y*12;
+  if(pose&&v<1&&(twoHanded(equipped.mainHand)||pose.event.slot===hand)){const e=pose.event;if(e.kind==='swing'){const w=e.width&&e.width>=Math.PI?Math.PI:1.4;a=(e.angle??angle)-w+v*2*w;extension=Math.sin(v*Math.PI)*6;}else extension=Math.sin(v*Math.PI)*-8;}
+  const c=Math.cos(a),s=Math.sin(a),side={x:-s,y:c},bx=x+c*(14+extension)+side.x*(hand===0?12:-12),by=y+s*(14+extension)+side.y*(hand===0?12:-12);
   if(weapon==='sword'){
    g.fillStyle(0x3f4e4b,1).fillCircle(bx,by,4);g.lineStyle(5,0xe8e9d5,1).lineBetween(bx,by,bx+c*29,by+s*29);
    g.lineStyle(3,0xb99d66,1).lineBetween(bx+side.x*7,by+side.y*7,bx-side.x*7,by-side.y*7);
@@ -123,23 +125,34 @@ export class CombatVisual{
    const px=x+c*(27+extension),py=y+s*(27+extension),ends=[{x:px-c*9+side.x*16,y:py-s*9+side.y*16},{x:px+c*7,y:py+s*7},{x:px-c*9-side.x*16,y:py-s*9-side.y*16}];
    g.lineStyle(4,0xdcb477,1).strokePoints(ends);g.lineStyle(1,0xe8e4cc,1).lineBetween(ends[0].x,ends[0].y,ends[2].x,ends[2].y);
    g.lineStyle(2,0xf5e5b8,1).lineBetween(px-c*17,py-s*17,px+c*14,py+s*14);
+  }else if(weapon==='shield'||weapon==='buckler'){
+   const r=weapon==='shield'?12:8;
+   g.fillStyle(0x455c69,1).fillPoints(polygon(bx,by,r,weapon==='shield'?6:8,a),true);
+   g.lineStyle(2,0xd0dbe0,1).strokePoints(polygon(bx,by,r,weapon==='shield'?6:8,a),true);
+   g.fillStyle(0xa6bac3,1).fillCircle(bx,by,3);
   }else{
-   g.lineStyle(5,0xb49d83,1).lineBetween(bx-c*5,by-s*5,bx+c*23,by+s*23);
-   g.fillStyle(0x9d72d6,.25).fillCircle(bx+c*27,by+s*27,12+Math.sin(v*Math.PI)*6);
-   g.fillStyle(0xd1adfa,1).fillPoints(polygon(bx+c*27,by+s*27,8,4,a),true);
+   const length=weapon==='wand'?14:27;
+   g.lineStyle(5,0xb49d83,1).lineBetween(bx-c*5,by-s*5,bx+c*(length-4),by+s*(length-4));
+   g.fillStyle(0x9d72d6,.25).fillCircle(bx+c*length,by+s*length,12+Math.sin(v*Math.PI)*6);
+   g.fillStyle(0xd1adfa,1).fillPoints(polygon(bx+c*length,by+s*length,8,4,a),true);
   }
+  };draw(equipped.mainHand,0);if(equipped.offHand)draw(equipped.offHand,1);
  }
- drawPlayerStatus(g:Phaser.GameObjects.Graphics,id:string,x:number,y:number,dodge=false,angle=0){
+ drawPlayerStatus(g:Phaser.GameObjects.Graphics,id:string,x:number,y:number,dodge=false,angle=0,blocking=false){
   const p=this.view?.players.find(a=>a.id===id);if(!p)return;
   bar(g,x,y-29,39,p.hp/p.maxHp,0x78c98a);
   if(p.guardUntil>this.time){g.lineStyle(3,0x9bbdfc,.85).strokeCircle(x,y,24);}
+  if(blocking){
+   g.fillStyle(0x77b1d8,.10).fillCircle(x,y,25);
+   g.lineStyle(3,0x85c3e6,.95).strokeCircle(x,y,27);
+  }
   const parry=this.parries.get(id);
   if(parry){
    const age=performance.now()-parry.born,kind=parry.event.kind;
    const arc=(r:number,width:number,tint:number,alpha:number,half=1.12)=>{
     g.lineStyle(width,tint,alpha);g.beginPath();g.arc(x,y,r,angle-half,angle+half);g.strokePath();
    };
-   if(kind==='parry'&&p.hp>0&&(id===this.self?age<PARRY_WINDOW:p.parryUntil>this.time)){
+   if(kind==='parry'&&!blocking&&p.hp>0&&(id===this.self?age<PARRY_WINDOW:p.parryUntil>this.time)){
     arc(31,10,0x8ed8ff,.28);arc(31,4,0xe9f7ff,1);arc(35,1.5,0xb1e6ff,.85);
    }else if(kind==='parried'&&age<480){
     const t=age/480;arc(31+24*t,7*(1-t)+1,0x52f28b,1-t);arc(31+39*t,2,0xbaffce,(1-t)*.8);
@@ -163,7 +176,8 @@ export class CombatVisual{
    const p=this.enemies.get(e.id);if(!p)continue;
    const amount=1-Math.exp(-delta/50);p.x+=(e.x-p.x)*amount;p.y+=(e.y-p.y)*amount;
    if(e.attack){const a=e.attack,s=telegraphStage(a,time),ps=points(a,s.growth),t=a.healing?0x91d68f:a.parryable&&s.parry?0xffd18b:0xff6d5e;
-    if(s.flash){tg.fillStyle(t,.32).fillPoints(ps,true);tg.lineStyle(3,t,.98).strokePoints(ps,true);}
+    if(!a.parryable&&!a.healing){tg.fillStyle(0x781c26,.62).fillPoints(ps,true);tg.lineStyle(3,0xe54d59,.95).strokePoints(ps,true);}
+    else if(s.flash){tg.fillStyle(t,.32).fillPoints(ps,true);tg.lineStyle(3,t,.98).strokePoints(ps,true);}
     else {tg.fillStyle(t,.075).fillPoints(ps,true);tg.lineStyle(2,t,s.parry?.95:.85);dashed(tg,ps);}
    }
    const tint=this.fx.some(f=>f.event.kind==='hit'&&f.event.target===e.id&&now-f.born<110)?0xfff6dd:enemyColor[e.kind],n=e.kind==='grunt'?3:e.kind==='shooter'||e.kind==='brute'?4:e.kind==='caster'?6:e.kind==='boss'?8:4;
@@ -218,8 +232,8 @@ export class CombatVisual{
   hud('combat-objective').textContent=v.complete?'ENCOUNTER CLEARED · Return to hub':v.bossSpawned?'BOSS · Obsidian Warden':`TEST ENCOUNTER · ${v.enemies.length} remaining`;
   for(let i=0;i<slots.length;i++){
    const button=hud('skill-'+i),a=slots[i],left=Math.max(0,p.ready[i]-t);
-   button.querySelector('.skill-name')!.textContent=a.name;button.querySelector('.skill-state')!.textContent=left>0?(left/1000).toFixed(1)+'s':a.cost?String(a.cost):'Ready';
-   button.classList.toggle('unready',left>0||p.resource<a.cost||p.reloadUntil>t||p.hp<=0);
+   button.querySelector('.skill-name')!.textContent=a.name;button.querySelector('.skill-state')!.textContent=a.kind==='none'?'—':a.kind==='block'?(state.blocking?'Blocking':Math.round(shieldBlock(p.loadout)*100)+'% · Hold'):left>0?(left/1000).toFixed(1)+'s':a.cost?String(a.cost):'Ready';
+   button.classList.toggle('unready',a.kind==='none'||(a.kind!=='block'&&(state.blocking||left>0||p.resource<a.cost||p.reloadUntil>t))||p.hp<=0);
    button.style.setProperty('--skill-accent','#'+color[a.element].toString(16).padStart(6,'0'));
    button.title=SLOT_KEYS[i]+' · '+a.name+(a.cost?' · '+a.cost+' '+resourceName(p.loadout.kit):'');
   }
@@ -227,6 +241,6 @@ export class CombatVisual{
   hud('dodge-state').textContent=dodge?dodge.charges+'/'+dodge.max+(dodge.charges<dodge.max?' · '+((dodge.rechargeTicks-dodge.recharge)/60).toFixed(1)+'s':''):'—';
   hud('potion-state').textContent=p.potionAt>t?((p.potionAt-t)/1000).toFixed(1)+'s':'Ready';
   hud('reload-button').hidden=p.loadout.kit!=='ranger';hud('reload-state').textContent=p.reloadUntil>t?((p.reloadUntil-t)/1000).toFixed(1)+'s':'Reload';
-  hud('combat-status').textContent=p.hp<=0?'Downed · respawn '+Math.max(0,(5000-(t-(p.deadAt??t)))/1000).toFixed(1)+'s'+(p.revive>0?' · being revived':''):p.reloadUntil>t?'Reloading · abilities locked':p.poisonUntil>t?'Poisoned':v.complete?'Practice complete':p.guardUntil>t?'Guarded':'';
+  hud('combat-status').textContent=p.hp<=0?'Downed · respawn '+Math.max(0,(5000-(t-(p.deadAt??t)))/1000).toFixed(1)+'s'+(p.revive>0?' · being revived':''):state.blocking?'Blocking · 50% movement':p.reloadUntil>t?'Reloading · abilities locked':p.poisonUntil>t?'Poisoned':v.complete?'Practice complete':p.guardUntil>t?'Guarded':'';
  }
 }

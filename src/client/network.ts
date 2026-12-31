@@ -1,6 +1,6 @@
 import { HUB, PALETTE } from '../shared/multiplayer.ts';
 import type { WorldView, ServerMessage, Presence } from '../shared/multiplayer.ts';
-import { DEFAULT_LOADOUT, WEAPONS, KITS } from '../shared/combat-data.ts';
+import { DEFAULT_LOADOUT, WEAPONS, KITS, ONE_HANDED, twoHanded, abilities, shieldBlock } from '../shared/combat-data.ts';
 import type { Loadout } from '../shared/combat-data.ts';
 import type { CombatView } from '../shared/combat.ts';
 import type { InputFrame } from '../shared/protocol.ts';
@@ -115,14 +115,21 @@ export class Network {
       const l=w.loadout??DEFAULT_LOADOUT;
       const field=(title:string,values:string[],value:string)=>{
         const label=el('label',title);const select=document.createElement('select');
-        select.setAttribute('aria-label',title);for(const item of values){const o=document.createElement('option');o.value=item;o.textContent=item[0].toUpperCase()+item.slice(1);select.append(o);}select.value=value;label.append(select);return {label,select};
+        select.setAttribute('aria-label',title);for(const item of values){const o=document.createElement('option');o.value=item;o.textContent=item==='none'?'Empty':item[0].toUpperCase()+item.slice(1);select.append(o);}select.value=value;label.append(select);return {label,select};
       };
-      const weapon=field('Weapon',WEAPONS,l.weapon),kit=field('Playstyle',KITS,l.kit);
-      const choices=el('div','','kit-choice');choices.append(weapon.label,kit.label);kitForm.append(choices);
+      const main=field('Main hand',WEAPONS,l.mainHand),off=field('Off hand',[...ONE_HANDED,'none'],l.offHand??'none'),kit=field('Playstyle',KITS,l.kit);
+      const choices=el('div','','kit-choice');choices.append(main.label,off.label);kitForm.append(choices,kit.label);
+      const details=el('p','');kitForm.append(details);
+      const selected=():Loadout=>({mainHand:main.select.value as Loadout['mainHand'],offHand:off.select.value==='none'?null:off.select.value as Loadout['offHand'],kit:kit.select.value as Loadout['kit'],stats:l.stats});
+      const refresh=()=>{
+        const locked=twoHanded(main.select.value as Loadout['mainHand']);if(locked)off.select.value='none';off.select.disabled=locked;
+        const loadout=selected(),[left,right]=abilities(loadout);
+        details.textContent='LMB: '+left.name+' · RMB: '+right.name+(locked?' (two-handed)':'')+(shieldBlock(loadout)?' · '+Math.round(shieldBlock(loadout)*100)+'% block':'');
+      };main.select.onchange=refresh;off.select.onchange=refresh;kit.select.onchange=refresh;refresh();
       const stats=el('div','','stats-fields'),inputs={} as Record<'str'|'dex'|'int',HTMLInputElement>;
       for(const key of ['str','dex','int'] as const){const label=el('label',key.toUpperCase()),input=document.createElement('input');input.type='number';input.min='0';input.max='50';input.step='1';input.value=String(l.stats[key]);input.setAttribute('aria-label',key.toUpperCase());inputs[key]=input;label.append(input);stats.append(label);}
       const saveKit=button('Apply kit',()=>{});saveKit.type='submit';
-      kitForm.append(stats,saveKit);kitForm.onsubmit=e=>{e.preventDefault();const loadout:Loadout={weapon:weapon.select.value as Loadout['weapon'],kit:kit.select.value as Loadout['kit'],stats:{str:Number(inputs.str.value),dex:Number(inputs.dex.value),int:Number(inputs.int.value)}};this.command('loadout',{loadout});};
+      kitForm.append(stats,saveKit);kitForm.onsubmit=e=>{e.preventDefault();const loadout:Loadout={...selected(),stats:{str:Number(inputs.str.value),dex:Number(inputs.dex.value),int:Number(inputs.int.value)}};this.command('loadout',{loadout});};
       root.append(kitForm,el('p','Temporary stats and abilities for combat testing.'));
     }
     const p=w.party;

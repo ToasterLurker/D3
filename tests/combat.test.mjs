@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { Action, FIXED_DT } from '../src/shared/protocol.ts';
 import { createPlayer, combatPosition, stepPlayer, canOccupy } from '../src/shared/simulation.ts';
 import { newBattle, addCombatant, combatInput, advanceBattle, areaContains, telegraphStage, nextWaypoint, segmentClear } from '../src/shared/combat.ts';
-import { DEFAULT_LOADOUT, statDamage, cooldownFactor, dodgeCharges, dodgeRecharge, PARRY_WINDOW, abilities, abilityCooldown } from '../src/shared/combat-data.ts';
+import { DEFAULT_LOADOUT, validLoadout, normalizeLoadout, blockMask, shieldBlock, statDamage, cooldownFactor, dodgeCharges, dodgeRecharge, PARRY_WINDOW, abilities, abilityCooldown } from '../src/shared/combat-data.ts';
 const frame=(actions=0,aimX=900,aimY=460,mx=0,my=0,sequence=1)=>({version:1,sequence,moveX:mx,moveY:my,aimX,aimY,actions});
-const kit=(weapon='sword',kit='warrior',stats={str:10,dex:0,int:10})=>({weapon,kit,stats});
+const kit=(weapon='sword',kit='warrior',stats={str:10,dex:0,int:10})=>({mainHand:weapon,offHand:weapon==='sword'?'buckler':null,kit,stats});
 function setup(loadout=kit()){
- const b=newBattle(),p=addCombatant(b,'player',loadout),a={id:'player',position:combatPosition(createPlayer(),loadout.stats.dex)};return {b,p,a};
+ const b=newBattle(),p=addCombatant(b,'player',loadout),a={id:'player',position:combatPosition(createPlayer(),loadout.stats.dex,blockMask(loadout))};return {b,p,a};
 }
 function tick(b,actors,ms){while(ms>0){const d=Math.min(25,ms);advanceBattle(b,actors,d);ms-=d;}}
 function place(e,x,y){e.x=x;e.y=y;e.nextAt=999999;e.attack=null;}
@@ -44,7 +44,7 @@ function strike(parry,parryable=true){
  for(const other of b.enemies.slice(1))other.hp=0;
  e.attack={shape:'circle',x:700,y:460,angle:0,range:80,width:0,start:0,growEnd:100,hitAt:595,damage:30,healing:false,parryable};
  tick(b,[a],parry?450:200);
- act(b,a,p,Action.Ability1);const hp=p.hp;
+ act(b,a,p,Action.Secondary);const hp=p.hp;
  tick(b,[a],parry?150:400);
  return {b,p,a,e,hp};
 }
@@ -105,7 +105,7 @@ test('shielded elite resists damage unless staggered, vampiric caster heals on h
   const {b,p,a}=setup();const e=b.enemies[0];place(e,750,460);
   for(const other of b.enemies.slice(1))other.hp=0;
   e.attack={shape:'circle',x:700,y:460,angle:0,range:80,width:0,start:0,growEnd:0,hitAt:100,damage:30,healing:false,parryable:true};
-  tick(b,[a],125);assert.ok(p.hp<p.maxHp);act(b,a,p,Action.Ability1);
+  tick(b,[a],125);assert.ok(p.hp<p.maxHp);act(b,a,p,Action.Secondary);
   tick(b,[a],199);assert.equal(b.events.some(e=>e.kind==='parryFailed'),false);
   tick(b,[a],1);assert.equal(b.events.find(e=>e.kind==='parryFailed')?.parryFailure,'late');assert.equal(p.parryUntil,0);
   tick(b,[a],250);assert.equal(b.events.filter(e=>e.kind==='parryFailed').length,1);
@@ -114,9 +114,9 @@ test('shielded elite resists damage unless staggered, vampiric caster heals on h
   const {b,p,a}=setup();const e=b.enemies[0];place(e,750,460);
   for(const other of b.enemies.slice(1))other.hp=0;
   e.attack={shape:'circle',x:700,y:460,angle:0,range:80,width:0,start:0,growEnd:0,hitAt:200,damage:30,healing:false,parryable:true};
-  act(b,a,p,Action.Ability1);tick(b,[a],200);assert.equal(p.hp,p.maxHp);assert.ok(b.events.some(e=>e.kind==='parried'));assert.ok(!b.events.some(e=>e.kind==='parryFailed'));
+  act(b,a,p,Action.Secondary);tick(b,[a],200);assert.equal(p.hp,p.maxHp);assert.ok(b.events.some(e=>e.kind==='parried'));assert.ok(!b.events.some(e=>e.kind==='parryFailed'));
   const empty=setup();for(const e of empty.b.enemies)place(e,100,100);
-  act(empty.b,empty.a,empty.p,Action.Ability1);tick(empty.b,[empty.a],200);
+  act(empty.b,empty.a,empty.p,Action.Secondary);tick(empty.b,[empty.a],200);
   assert.equal(empty.b.events.find(e=>e.kind==='parryFailed')?.parryFailure,'missed');
  });
 
@@ -124,6 +124,46 @@ test('parry checks scheduled impact time even when the simulation tick lands aft
  const {b,p,a}=setup();const e=b.enemies[0];place(e,750,460);
  for(const other of b.enemies.slice(1))other.hp=0;
  e.attack={shape:'circle',x:700,y:460,angle:0,range:80,width:0,start:0,growEnd:0,hitAt:204,damage:30,healing:false,parryable:true};
- tick(b,[a],5);act(b,a,p,Action.Ability1);tick(b,[a],175);tick(b,[a],30);
+ tick(b,[a],5);act(b,a,p,Action.Secondary);tick(b,[a],175);tick(b,[a],30);
  assert.equal(p.hp,p.maxHp);assert.ok(b.events.some(e=>e.kind==='parried'));assert.ok(!b.events.some(e=>e.kind==='parryFailed'));
+});
+
+test('equipment determines mouse abilities and rejects two-handed combinations',()=>{
+ const l={...kit(),mainHand:'buckler',offHand:'wand',kit:'arcane'};
+ assert.ok(validLoadout(l));assert.deepEqual(abilities(l).slice(0,2).map(a=>a.kind),['parry','burst']);
+ assert.equal(abilities({...l,mainHand:'sword',offHand:'sword'})[1].name,'Whirl');
+ assert.equal(abilities({...l,mainHand:'shield',offHand:'sword'})[0].kind,'block');
+ assert.equal(abilities({...l,mainHand:'bow',offHand:null})[1].name,'Fan shot');
+ assert.equal(validLoadout({...l,mainHand:'bow',offHand:'shield'}),false);
+ assert.equal(validLoadout({...l,offHand:'staff'}),false);
+ assert.equal(normalizeLoadout({weapon:'sword',kit:'warrior',stats:l.stats}).offHand,'sword');
+ assert.ok(!abilities(kit()).slice(2).some(a=>a.kind==='parry'));
+});
+test('shield hold is indefinite, halves movement, prevents other actions and blocks both attack types',()=>{
+ const l={...kit(),offHand:'shield'}, {b,p,a}=setup(l);
+ for(const e of b.enemies)place(e,100,100);
+ const hp=p.hp;p.hp-=40;p.resource=100;
+ const before={...a.position};
+ const f=frame(Action.Secondary|Action.Primary|Action.Ability2|Action.Dodge|Action.Potion|Action.Interact,900,460,1,0);
+ a.position=stepPlayer(before,f,FIXED_DT);combatInput(b,a,p,f,before);
+ const walk=stepPlayer(before,frame(0,900,460,1,0),FIXED_DT);
+ assert.ok(Math.abs((a.position.x-before.x)*2-(walk.x-before.x))<1e-8);
+ assert.equal(a.position.blocking,true);assert.equal(p.interact,false);assert.equal(p.potionAt,0);
+ assert.equal(p.ready[0],0);assert.equal(p.ready[3],0);assert.equal(a.position.dodge.charges,before.dodge.charges);
+ assert.equal(p.hp,hp-40);
+ tick(b,[a],8000);assert.equal(a.position.blocking,true);
+ const e=b.enemies[0];place(e,a.position.x+50,a.position.y);
+ function hit(parryable,status){e.attack={shape:'circle',x:a.position.x,y:a.position.y,angle:0,range:100,width:0,start:b.time,growEnd:b.time,hitAt:b.time+25,damage:30,healing:false,parryable,status};tick(b,[a],25);}
+ const starting=p.hp;hit(true);assert.equal(starting-p.hp,Math.round(30*(1-shieldBlock(l))));assert.equal(e.stunUntil,0);
+ const after=p.hp;hit(false);assert.equal(after-p.hp,18);
+ const poisoned=p.hp;hit(false,'poison');assert.equal(poisoned-p.hp,30);assert.ok(p.poisonUntil>b.time);
+ const beforeDot=p.hp;tick(b,[a],600);assert.equal(beforeDot-p.hp,3);
+ act(b,a,p,0);assert.equal(a.position.blocking,false);assert.equal(p.blocking,false);
+});
+test('main hand shield blocks; no parry on warrior skill key; unparryable growth continues to impact without flashes',()=>{
+ const l={...kit(),mainHand:'shield',offHand:'sword'}, {b,p,a}=setup(l);
+ act(b,a,p,Action.Primary|Action.Secondary);assert.equal(p.blocking,true);assert.equal(p.ready[1],0);
+ act(b,a,p,0);act(b,a,p,Action.Ability1);assert.equal(p.parryUntil,0);
+ const t={shape:'line',x:0,y:0,angle:0,range:100,width:10,start:0,growEnd:600,hitAt:1100,damage:10,healing:false,parryable:false};
+ assert.equal(telegraphStage(t,550).growth,.5);assert.equal(telegraphStage(t,900).flash,false);assert.equal(telegraphStage(t,900).parry,false);assert.equal(telegraphStage(t,1100).growth,1);
 });

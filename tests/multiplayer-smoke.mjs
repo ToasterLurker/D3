@@ -34,8 +34,8 @@ try{
  const bad=await request(base+'/api/session',{method:'POST',headers:{Origin:'https://wrong.example'}});assert.equal(bad.status,403);
  const A=await player(a),B=await player(b),C=await player(c);clients.push(A,B,C);
  await until(()=>A.world?.players.length===3,'shared hub');
- A.send('loadout',{loadout:{weapon:'staff',kit:'elemental',stats:{str:10,dex:10,int:25}}});
- await until(()=>A.world.loadout?.weapon==='staff','save sandbox loadout');await sleep(150);
+ A.send('loadout',{loadout:{mainHand:'staff',offHand:null,kit:'elemental',stats:{str:10,dex:10,int:25}}});
+ await until(()=>A.world.loadout?.mainHand==='staff','save sandbox loadout');await sleep(150);
  A.send('invite',{id:B.id});await until(()=>B.world?.invites.length,'invite');
  B.send('accept',{party:B.world.invites[0].party});await until(()=>A.world.party?.members.length===2,'accept');
  await sleep(150);B.send('open');await until(()=>A.world?.party?.ready?.[A.id]==='pending','non-leader opens');
