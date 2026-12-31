@@ -119,12 +119,15 @@ export class Network {
       };
       const main=field('Main hand',WEAPONS,l.mainHand),off=field('Off hand',[...ONE_HANDED,'none'],l.offHand??'none'),kit=field('Playstyle',KITS,l.kit);
       const mainElement=field('Main element',ELEMENTS,l.mainElement??'arcane'),offElement=field('Off element',ELEMENTS,l.offElement??'arcane');
-      const choices=el('div','','kit-choice');choices.append(main.label,off.label,mainElement.label,offElement.label);kitForm.append(choices,kit.label);
+      const chance=(title:string,value:number)=>{const label=el('label',title),input=document.createElement('input');input.type='number';input.min='0';input.max='100';input.step='1';input.value=String(Math.round(value*100));input.setAttribute('aria-label',title);label.append(input);return {label,input};};
+      const mainChance=chance('Main status %',l.mainStatusChance??0),offChance=chance('Off status %',l.offStatusChance??0);
+      const choices=el('div','','kit-choice');choices.append(main.label,off.label,mainElement.label,offElement.label,mainChance.label,offChance.label);kitForm.append(choices,kit.label);
       const details=el('p','');kitForm.append(details);
-      const selected=():Loadout=>({mainHand:main.select.value as Loadout['mainHand'],offHand:off.select.value==='none'?null:off.select.value as Loadout['offHand'],kit:kit.select.value as Loadout['kit'],stats:l.stats,mainElement:mainElement.select.value as Loadout['mainElement'],offElement:offElement.select.value as Loadout['offElement']});
+      const selected=():Loadout=>({mainHand:main.select.value as Loadout['mainHand'],offHand:off.select.value==='none'?null:off.select.value as Loadout['offHand'],kit:kit.select.value as Loadout['kit'],stats:l.stats,mainElement:mainElement.select.value as Loadout['mainElement'],offElement:offElement.select.value as Loadout['offElement'],mainStatusChance:Number(mainChance.input.value)/100,offStatusChance:Number(offChance.input.value)/100});
       const refresh=()=>{
         const locked=twoHanded(main.select.value as Loadout['mainHand']);if(locked)off.select.value='none';off.select.disabled=locked;
         mainElement.label.hidden=!magical(main.select.value as Loadout['mainHand']);offElement.label.hidden=locked||!magical(off.select.value as Loadout['offHand']);
+        mainChance.label.hidden=['shield','buckler'].includes(main.select.value);offChance.label.hidden=locked||['none','shield','buckler'].includes(off.select.value);
         const loadout=selected(),[left,right]=abilities(loadout);
         details.textContent='LMB: '+left.name+(magical(loadout.mainHand)?' ('+left.element+')':'')+' · RMB: '+right.name+(magical(locked?loadout.mainHand:loadout.offHand)?' ('+right.element+')':'')+(locked?' (two-handed)':'')+(shieldBlock(loadout)?' · '+Math.round(shieldBlock(loadout)*100)+'% block':'');
       };main.select.onchange=refresh;off.select.onchange=refresh;kit.select.onchange=refresh;mainElement.select.onchange=refresh;offElement.select.onchange=refresh;refresh();

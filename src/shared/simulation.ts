@@ -13,11 +13,12 @@ export interface PlayerState {
   downed?:boolean;
   blockMask?:number;
   blocking?:boolean;
+  moveFactor?:number;
 }
 export function createPlayer(): PlayerState {
   return { ...ARENA.spawn, angle: 0 };
 }
-export function combatPosition(p:PlayerState,dex:number,blockMask=0):PlayerState{return {...p,downed:false,blockMask,blocking:false,dodge:{charges:dodgeCharges(dex),max:dodgeCharges(dex),recharge:0,rechargeTicks:Math.round(dodgeRecharge(dex)*60/1000),ticks:0,dx:0,dy:0,pressed:false}};}
+export function combatPosition(p:PlayerState,dex:number,blockMask=0):PlayerState{return {...p,downed:false,blockMask,blocking:false,moveFactor:1,dodge:{charges:dodgeCharges(dex),max:dodgeCharges(dex),recharge:0,rechargeTicks:Math.round(dodgeRecharge(dex)*60/1000),ticks:0,dx:0,dy:0,pressed:false}};}
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 export function circleOverlapsRect(x: number, y: number, r: number, rect: Rect): boolean {
   const cx = clamp(x, rect.x, rect.x + rect.width);
@@ -35,7 +36,7 @@ export function stepPlayer(player: PlayerState, input: InputFrame, seconds: numb
   const dt = Math.min(seconds, 1 / 15);
   if(player.downed)return {...player,blocking:false};
   const axes = Math.max(1, Math.hypot(input.moveX, input.moveY));
-  let vx=input.moveX/axes*ARENA.speed,vy=input.moveY/axes*ARENA.speed;
+  let vx=input.moveX/axes*ARENA.speed*(player.moveFactor??1),vy=input.moveY/axes*ARENA.speed*(player.moveFactor??1);
   const blocking=!!((player.blockMask??0)&input.actions)&&!(player.dodge?.ticks);
   if(blocking){vx*=.5;vy*=.5;}
   const dodge=player.dodge?{...player.dodge}:undefined;

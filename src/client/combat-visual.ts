@@ -6,8 +6,11 @@ import { abilities, abilityCooldown, SLOT_KEYS, slotTriggered, shieldBlock, twoH
 import type { Loadout, Damage, Weapon } from '../shared/combat-data.ts';
 import { telegraphStage, beamRange } from '../shared/combat.ts';
 import type { CombatView, CombatEvent, Area, Enemy, Combatant } from '../shared/combat.ts';
+import { STATUS_KINDS, STATUS_ELEMENT, stackCount, attackFactor } from '../shared/status.ts';
+import type { StatusState } from '../shared/status.ts';
 
 const color:Record<Damage,number>={physical:0xf3e7cb,fire:0xf89b4e,frost:0x85daff,lightning:0xf5d96d,poison:0xa9df67,arcane:0xc496fa};
+function statusLabel(statuses:StatusState|undefined,time:number){return STATUS_KINDS.flatMap(k=>{const n=stackCount(statuses,k,time);return n?[k[0].toUpperCase()+k.slice(1)+(n>1?' ×'+n:'')]:[];}).join(' · ');}
 const enemyColor={swarmer:0xd95c61,archer:0xe6a558,soldier:0xcb7460,grunt:0xd95c61,shooter:0xe6a558,brute:0xd16c48,caster:0xb680e5,support:0x8ec774,boss:0xe1a74d};
 const enemyName={swarmer:'Swarmer',archer:'Archer',soldier:'Soldier',grunt:'Grunt',shooter:'Shooter',brute:'Brute',caster:'Caster · Vampiric',support:'Mender',boss:'Obsidian Warden'};
 type Point={x:number;y:number};
@@ -108,7 +111,7 @@ export class CombatVisual{
    const a=slots[i];
    if(a.kind==='block'||a.kind==='none'||a.kind==='laser'||a.kind==='whirlwind'||!slotTriggered(a,i,f.actions,pressed))continue;
    if(this.predictedReady[i]>now||p.ready[i]>this.time+70||p.resource<a.cost)continue;
-   this.predictedReady[i]=now+abilityCooldown(p.loadout,a,i);this.predictedKeys.set(f.sequence,now);
+   this.predictedReady[i]=now+Math.round(abilityCooldown(p.loadout,a,i)/(a.kind==='parry'?1:attackFactor(p.statuses,this.time)));this.predictedKeys.set(f.sequence,now);
    const angle=state.angle,kind=a.kind==='sweep'?'swing':a.kind==='shot'||a.kind==='reloadShot'||a.kind==='explosive'||a.kind==='rapid'?'shot':a.kind;
    let x=state.x,y=state.y,range=a.range;
    if(kind==='burst'){const d=Math.min(a.range,Math.hypot(f.aimX-x,f.aimY-y));x+=Math.cos(angle)*d;y+=Math.sin(angle)*d;range=a.radius??65;}
@@ -186,7 +189,8 @@ export class CombatVisual{
     }
    }
   }
-  if(p.poisonUntil>this.time){g.lineStyle(2,0xa0d16d,.9).strokeCircle(x,y,21);}
+  if(p.poisonUntil>this.time||stackCount(p.statuses,'poison',this.time)){g.lineStyle(2,0xa0d16d,.9).strokeCircle(x,y,21);}
+  for(const [i,k] of STATUS_KINDS.entries())if(stackCount(p.statuses,k,this.time)){g.fillStyle(color[STATUS_ELEMENT[k]],1).fillCircle(x-15+i*6,y+25,2.8);}
   if(dodge||p.dodgeUntil>this.time){g.lineStyle(2,0x8cdcf6,.75).strokeCircle(x,y,25);}
   if(p.hp<=0){g.lineStyle(4,0xff797d,1).lineBetween(x-13,y-13,x+13,y+13);g.lineBetween(x+13,y-13,x-13,y+13);}
  }
@@ -223,7 +227,7 @@ export class CombatVisual{
     for(let i=0;i<3;i++){const a=now/180+i*Math.PI*2/3;g.fillStyle(0xffeb88,1).fillPoints(polygon(p.x+Math.cos(a)*(e.radius+11),p.y+Math.sin(a)*(e.radius+11),4,4,a),true);}
    }
    if(e.slowUntil>time)g.lineStyle(2,0x8fdcff,.9).strokeCircle(p.x,p.y,e.radius+3);
-   p.label.setPosition(p.x,p.y-e.radius-26);bar(g,p.x,p.y-e.radius-12,e.kind==='boss'?85:42,e.hp/e.maxHp,0xe87472);
+   const statuses=statusLabel(e.statuses,time);p.label.setText(enemyLabel(e)+(statuses?'\n'+statuses:''));p.label.setPosition(p.x,p.y-e.radius-26-(statuses?5:0));bar(g,p.x,p.y-e.radius-12,e.kind==='boss'?85:42,e.hp/e.maxHp,0xe87472);
   }
   for(const p of v.projectiles){
    const dt=Math.min(90,now-this.received)/1000,x=p.x+Math.cos(p.angle)*p.speed*dt,y=p.y+Math.sin(p.angle)*p.speed*dt,t=color[p.element];
@@ -233,7 +237,9 @@ export class CombatVisual{
   this.fx=this.fx.filter(f=>now-f.born<650);
   for(const {event:e,born} of this.fx){
    const progress=(now-born)/650,t=e.element?color[e.element]:0xe1e6cf,alpha=1-progress;
-   if(e.kind==='swing'){
+   if(e.kind==='chain'&&e.targetX!==undefined&&e.targetY!==undefined){
+    const dx=e.targetX-e.x,dy=e.targetY-e.y,dist=Math.hypot(dx,dy)||1;g.lineStyle(1,t,alpha);const path=[{x:e.x,y:e.y}];for(let i=1;i<6;i++){const f=i/6,offset=(i%2?1:-1)*7;path.push({x:e.x+dx*f-dy/dist*offset,y:e.y+dy*f+dx/dist*offset});}path.push({x:e.targetX,y:e.targetY});eg.lineStyle(7,0xe8c84f,alpha*.35).strokePoints(path);eg.lineStyle(2,0xfff4b1,alpha).strokePoints(path);
+   }else if(e.kind==='swing'){
     const a=e.angle??0,w=e.width??1,r=e.range??82;
     eg.lineStyle(10,t,alpha*.75);eg.beginPath();eg.arc(e.x,e.y,r*(.65+progress*.35),a-w,a+w);eg.strokePath();
     eg.lineStyle(2,0xffffff,alpha*.9);eg.beginPath();eg.arc(e.x,e.y,r*(.66+progress*.35),a-w,a+w);eg.strokePath();
@@ -273,5 +279,6 @@ export class CombatVisual{
   hud('potion-state').textContent=p.potionAt>t?((p.potionAt-t)/1000).toFixed(1)+'s':'Ready';
   hud('reload-button').hidden=p.loadout.kit!=='ranger';hud('reload-state').textContent=p.reloadUntil>t?((p.reloadUntil-t)/1000).toFixed(1)+'s':'Reload';
   hud('combat-status').textContent=p.hp<=0?'Downed · respawn '+Math.max(0,(5000-(t-(p.deadAt??t)))/1000).toFixed(1)+'s'+(p.revive>0?' · being revived':''):state.blocking?'Blocking · 50% movement':p.channel?.kind==='laser'?'Laser · move or dodge to cancel':p.channel?.kind==='whirlwind'?'Whirlwind · dodge to cancel':p.reloadUntil>t?'Reloading · abilities locked':p.poisonUntil>t?'Poisoned':v.complete?'Practice complete':p.guardUntil>t?'Guarded':'';
+  const statuses=statusLabel(p.statuses,t);if(statuses)hud('combat-status').textContent=[hud('combat-status').textContent,statuses].filter(Boolean).join(' · ');
  }
 }
