@@ -1,0 +1,201 @@
+import Phaser from 'phaser';
+import { Action } from '../shared/protocol.ts';
+import type { InputFrame } from '../shared/protocol.ts';
+import type { PlayerState } from '../shared/simulation.ts';
+import { abilities, abilityCooldown, SLOT_ACTIONS, SLOT_KEYS, resourceName, DEFAULT_LOADOUT } from '../shared/combat-data.ts';
+import type { Loadout, Damage, Weapon } from '../shared/combat-data.ts';
+import { telegraphStage } from '../shared/combat.ts';
+import type { CombatView, CombatEvent, Area, Enemy, Combatant } from '../shared/combat.ts';
+
+const color:Record<Damage,number>={physical:0xf3e7cb,fire:0xf89b4e,frost:0x85daff,lightning:0xf5d96d,poison:0xa9df67,arcane:0xc496fa};
+const enemyColor={grunt:0xd95c61,shooter:0xe6a558,brute:0xd16c48,caster:0xb680e5,support:0x8ec774,boss:0xe1a74d};
+const enemyName={grunt:'Grunt',shooter:'Shooter',brute:'Brute · Shielded',caster:'Caster · Vampiric',support:'Mender',boss:'Obsidian Warden'};
+type Point={x:number;y:number};
+type Fx={event:CombatEvent;born:number};
+const hud=(id:string)=>document.getElementById(id)!;
+function points(a:Area,growth=1):Point[]{
+ const r=a.range*growth;
+ if(a.shape==='line'){const w=a.width*growth,c=Math.cos(a.angle),s=Math.sin(a.angle);return [{x:a.x-s*w,y:a.y+c*w},{x:a.x+c*r-s*w,y:a.y+s*r+c*w},{x:a.x+c*r+s*w,y:a.y+s*r-c*w},{x:a.x+s*w,y:a.y-c*w}];}
+ const n=a.shape==='circle'?48:Math.max(12,Math.ceil(a.width*18)),start=a.shape==='circle'?0:a.angle-a.width,spread=a.shape==='circle'?Math.PI*2:2*a.width;
+ const result:Point[]=a.shape==='cone'?[{x:a.x,y:a.y}]:[];
+ for(let i=0;i<=n;i++){const theta=start+spread*i/n;result.push({x:a.x+Math.cos(theta)*r,y:a.y+Math.sin(theta)*r});}return result;
+}
+function dashed(g:Phaser.GameObjects.Graphics,ps:Point[]){
+ for(let i=0;i<ps.length;i++){
+  const a=ps[i],b=ps[(i+1)%ps.length],d=Math.hypot(b.x-a.x,b.y-a.y);
+  for(let j=0;j<d;j+=13){const t=j/d,u=Math.min(d,j+6)/d;g.lineBetween(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.x+(b.x-a.x)*u,a.y+(b.y-a.y)*u);}
+ }
+}
+function polygon(x:number,y:number,r:number,n:number,angle=0){return Array.from({length:n},(_,i)=>({x:x+Math.cos(angle+i*Math.PI*2/n)*r,y:y+Math.sin(angle+i*Math.PI*2/n)*r}));}
+function bar(g:Phaser.GameObjects.Graphics,x:number,y:number,width:number,ratio:number,fill:number){g.fillStyle(0x171419,.9).fillRoundedRect(x-width/2,y,width,5,2);if(ratio>0)g.fillStyle(fill,1).fillRoundedRect(x-width/2,y,Math.max(1,width*Math.min(1,ratio)),5,2);}
+export class CombatVisual{
+ view:CombatView|null=null;
+ private received=0;
+ private seen=0;
+ private fx:Fx[]=[];
+ private poses=new Map<string,Fx>();
+ private enemies=new Map<string,{x:number;y:number;label:Phaser.GameObjects.Text}>();
+ private floaters:{obj:Phaser.GameObjects.Text;y:number;start:number}[]=[];
+ private predictedReady:number[]=[0,0,0,0,0,0];
+ private predictedActions=0;
+ private predictedKeys=new Map<number,number>();
+ private telegraphs:Phaser.GameObjects.Graphics;
+ private art:Phaser.GameObjects.Graphics;
+ private effects:Phaser.GameObjects.Graphics;
+ private self='';
+ private lastHud=0;
+ constructor(private scene:Phaser.Scene){
+  this.telegraphs=scene.add.graphics().setDepth(1);
+  this.art=scene.add.graphics().setDepth(2.5);
+  this.effects=scene.add.graphics().setDepth(4.5);
+ }
+ clear(){
+  this.view=null;this.seen=0;this.fx=[];this.poses.clear();this.predictedReady=[0,0,0,0,0,0];this.predictedActions=0;this.predictedKeys.clear();
+  for(const e of this.enemies.values())e.label.destroy();this.enemies.clear();
+  for(const f of this.floaters)f.obj.destroy();this.floaters=[];
+  this.telegraphs.clear();this.art.clear();this.effects.clear();hud('combat-hud').hidden=true;hud('combat-objective').hidden=true;
+ }
+ get player(){return this.view?.players.find(p=>p.id===this.self);}
+ get time(){return this.view?this.view.time+Math.min(130,performance.now()-this.received)+Math.min(65,(parseInt(hud('latency').textContent??'0')||0)/2):0;}
+ receive(v:CombatView,self:string){
+  this.view=v;this.self=self;this.received=performance.now();
+  const current=new Set(v.enemies.map(e=>e.id));
+  for(const [id,e] of this.enemies)if(!current.has(id)){e.label.destroy();this.enemies.delete(id);}
+  for(const e of v.enemies)if(!this.enemies.has(e.id)){
+   const label=this.scene.add.text(e.x,e.y-e.radius-22,enemyName[e.kind],{fontSize:e.kind==='boss'?'13px':'10px',color:'#f4d8c5',backgroundColor:'#17191cbb',padding:{x:3,y:1}}).setOrigin(.5).setDepth(6);
+   this.enemies.set(e.id,{x:e.x,y:e.y,label});
+  }
+  for(const event of v.events)if(event.id>this.seen){
+   this.seen=Math.max(this.seen,event.id);
+   if(event.actor===self&&event.sequence!==undefined&&event.slot!==undefined){const predicted=this.poses.get(self);if(this.predictedKeys.has(event.sequence)||(predicted&&predicted.event.slot===event.slot&&performance.now()-predicted.born<280)){this.predictedKeys.delete(event.sequence);continue;}}
+   this.addFx(event);
+  }
+  for(const [seq,t] of this.predictedKeys)if(performance.now()-t>1400)this.predictedKeys.delete(seq);
+  hud('combat-hud').hidden=false;hud('combat-objective').hidden=false;
+ }
+ private addFx(event:CombatEvent){
+  const born=performance.now(),fx={event,born};this.fx.push(fx);if(this.fx.length>90)this.fx.shift();
+  if(event.actor&&['swing','shot','burst','line','guard','parry'].includes(event.kind)&&event.slot!==undefined)this.poses.set(event.actor,fx);
+  if(['hit','heal','evade','parried','revive'].includes(event.kind)){
+   const text=event.kind==='hit'?String(event.amount??0):event.kind==='heal'?'+'+event.amount:event.kind==='parried'?'PARRY!':event.kind==='evade'?'EVADE':'REVIVED';
+   const tint=event.kind==='heal'||event.kind==='revive'?'#9ceca6':event.kind==='parried'?'#fff0a1':event.kind==='evade'?'#a8e0f9':event.target===this.self?'#ff8d91':'#fff0d1';
+   const obj=this.scene.add.text(event.x,event.y-30,text,{fontSize:'17px',fontStyle:'bold',color:tint,stroke:'#15191d',strokeThickness:3}).setOrigin(.5).setDepth(7);
+   this.floaters.push({obj,y:event.y-30,start:born});if(this.floaters.length>50)this.floaters.shift()?.obj.destroy();
+  }
+ }
+ predict(f:InputFrame,state:PlayerState){
+  const p=this.player;if(!p||p.hp<=0){this.predictedActions=f.actions;return;}
+  const pressed=f.actions&~this.predictedActions;this.predictedActions=f.actions;
+  if(p.reloadUntil>this.time)return;
+  const slots=abilities(p.loadout),now=performance.now();
+  for(const i of [1,2,3,4,5,0]){
+   if(!((i===0?f.actions:pressed)&SLOT_ACTIONS[i]))continue;
+   const a=slots[i];
+   if(this.predictedReady[i]>now||p.ready[i]>this.time+70||p.resource<a.cost)continue;
+   this.predictedReady[i]=now+abilityCooldown(p.loadout,a,i);this.predictedKeys.set(f.sequence,now);
+   const angle=state.angle,kind=a.kind==='sweep'?'swing':a.kind==='shot'||a.kind==='reloadShot'?'shot':a.kind;
+   let x=state.x,y=state.y,range=a.range;
+   if(kind==='burst'){const d=Math.min(a.range,Math.hypot(f.aimX-x,f.aimY-y));x+=Math.cos(angle)*d;y+=Math.sin(angle)*d;range=a.radius??65;}
+   this.addFx({id:-1,t:this.time,kind,x,y,angle,range,width:a.halfAngle??a.radius??0,element:a.element,actor:this.self,slot:i,sequence:f.sequence,shape:kind==='swing'?'cone':kind==='line'?'line':kind==='burst'?'circle':undefined});
+   break;
+  }
+ }
+ drawWeapon(g:Phaser.GameObjects.Graphics,id:string,x:number,y:number,angle:number,loadout:Loadout=DEFAULT_LOADOUT){
+  const weapon=(this.view?.players.find(p=>p.id===id)?.loadout??loadout).weapon;
+  const pose=this.poses.get(id),v=pose?Math.min(1,(performance.now()-pose.born)/260):1;
+  let a=angle,extension=0;
+  if(pose&&v<1){const e=pose.event;if(e.kind==='swing'){const w=e.width&&e.width>=Math.PI?Math.PI:1.4;a=(e.angle??angle)-w+v*2*w;extension=Math.sin(v*Math.PI)*6;}else extension=Math.sin(v*Math.PI)*-8;}
+  const c=Math.cos(a),s=Math.sin(a),side={x:-s,y:c},bx=x+c*(14+extension)+side.x*12,by=y+s*(14+extension)+side.y*12;
+  if(weapon==='sword'){
+   g.fillStyle(0x3f4e4b,1).fillCircle(bx,by,4);g.lineStyle(5,0xe8e9d5,1).lineBetween(bx,by,bx+c*29,by+s*29);
+   g.lineStyle(3,0xb99d66,1).lineBetween(bx+side.x*7,by+side.y*7,bx-side.x*7,by-side.y*7);
+   g.fillStyle(0xf8f9e9,1).fillPoints([{x:bx+c*31,y:by+s*31},{x:bx+c*25+side.x*3,y:by+s*25+side.y*3},{x:bx+c*25-side.x*3,y:by+s*25-side.y*3}],true);
+  }else if(weapon==='bow'){
+   const px=x+c*(27+extension),py=y+s*(27+extension),ends=[{x:px-c*9+side.x*16,y:py-s*9+side.y*16},{x:px+c*7,y:py+s*7},{x:px-c*9-side.x*16,y:py-s*9-side.y*16}];
+   g.lineStyle(4,0xdcb477,1).strokePoints(ends);g.lineStyle(1,0xe8e4cc,1).lineBetween(ends[0].x,ends[0].y,ends[2].x,ends[2].y);
+   g.lineStyle(2,0xf5e5b8,1).lineBetween(px-c*17,py-s*17,px+c*14,py+s*14);
+  }else{
+   g.lineStyle(5,0xb49d83,1).lineBetween(bx-c*5,by-s*5,bx+c*23,by+s*23);
+   g.fillStyle(0x9d72d6,.25).fillCircle(bx+c*27,by+s*27,12+Math.sin(v*Math.PI)*6);
+   g.fillStyle(0xd1adfa,1).fillPoints(polygon(bx+c*27,by+s*27,8,4,a),true);
+  }
+ }
+ drawPlayerStatus(g:Phaser.GameObjects.Graphics,id:string,x:number,y:number,dodge=false){
+  const p=this.view?.players.find(a=>a.id===id);if(!p)return;
+  bar(g,x,y-29,39,p.hp/p.maxHp,0x78c98a);
+  if(p.guardUntil>this.time){g.lineStyle(3,0x9bbdfc,.85).strokeCircle(x,y,24);}
+  if(p.parryUntil>this.time){g.lineStyle(3,0xf6e6a1,1).strokeCircle(x,y,29);}
+  if(p.poisonUntil>this.time){g.lineStyle(2,0xa0d16d,.9).strokeCircle(x,y,21);}
+  if(dodge||p.dodgeUntil>this.time){g.lineStyle(2,0x8cdcf6,.75).strokeCircle(x,y,25);}
+  if(p.hp<=0){g.lineStyle(4,0xff797d,1).lineBetween(x-13,y-13,x+13,y+13);g.lineBetween(x+13,y-13,x-13,y+13);}
+ }
+ render(delta:number,state:PlayerState){
+  const g=this.art.clear(),tg=this.telegraphs.clear(),eg=this.effects.clear(),v=this.view;if(!v)return;
+  const now=performance.now(),time=this.time;
+  for(const e of v.enemies){
+   const p=this.enemies.get(e.id);if(!p)continue;
+   const amount=1-Math.exp(-delta/50);p.x+=(e.x-p.x)*amount;p.y+=(e.y-p.y)*amount;
+   if(e.attack){const a=e.attack,s=telegraphStage(a,time),ps=points(a,s.growth),t=a.healing?0x91d68f:a.parryable&&s.parry?0xffd18b:0xff6d5e;
+    if(s.flash){tg.fillStyle(t,.32).fillPoints(ps,true);tg.lineStyle(3,t,.98).strokePoints(ps,true);}
+    else {tg.fillStyle(t,.075).fillPoints(ps,true);tg.lineStyle(2,t,s.parry?.95:.85);dashed(tg,ps);}
+   }
+   const tint=this.fx.some(f=>f.event.kind==='hit'&&f.event.target===e.id&&now-f.born<110)?0xfff6dd:enemyColor[e.kind],n=e.kind==='grunt'?3:e.kind==='shooter'||e.kind==='brute'?4:e.kind==='caster'?6:e.kind==='boss'?8:4;
+   g.fillStyle(0x080c0e,.45).fillCircle(p.x+4,p.y+5,e.radius+4);
+   if((e.modifier==='shielded'&&e.stunUntil<=time)||e.kind==='boss')g.lineStyle(2,0xe5ba6b,.8).strokeCircle(p.x,p.y,e.radius+6);
+   if(e.modifier==='vampiric')g.lineStyle(2,0xc8a0f2,.8).strokeCircle(p.x,p.y,e.radius+5);
+   const poly=polygon(p.x,p.y,e.radius,n,e.angle);g.fillStyle(tint,1).fillPoints(poly,true);g.lineStyle(2,0xf5dfca,.85).strokePoints(poly,true);
+   g.fillStyle(0x26252b,1).fillCircle(p.x,p.y,e.kind==='boss'?10:5);
+   if(e.kind==='support'){g.lineStyle(3,0xe3ffd5,1).lineBetween(p.x-7,p.y,p.x+7,p.y);g.lineBetween(p.x,p.y-7,p.x,p.y+7);}
+   if(e.stunUntil>time)g.lineStyle(2,0xfff3af,.9).strokeCircle(p.x,p.y,e.radius+9);
+   if(e.slowUntil>time)g.lineStyle(2,0x8fdcff,.9).strokeCircle(p.x,p.y,e.radius+3);
+   p.label.setPosition(p.x,p.y-e.radius-26);bar(g,p.x,p.y-e.radius-12,e.kind==='boss'?85:42,e.hp/e.maxHp,0xe87472);
+  }
+  for(const p of v.projectiles){
+   const dt=Math.min(90,now-this.received)/1000,x=p.x+Math.cos(p.angle)*p.speed*dt,y=p.y+Math.sin(p.angle)*p.speed*dt,t=color[p.element];
+   g.lineStyle(p.element==='physical'?3:6,t,.75).lineBetween(x-Math.cos(p.angle)*21,y-Math.sin(p.angle)*21,x,y);
+   g.fillStyle(t,1).fillCircle(x,y,p.radius);if(p.element!=='physical')g.fillStyle(t,.18).fillCircle(x,y,p.radius+7);
+  }
+  this.fx=this.fx.filter(f=>now-f.born<650);
+  for(const {event:e,born} of this.fx){
+   const progress=(now-born)/650,t=e.element?color[e.element]:0xe1e6cf,alpha=1-progress;
+   if(e.kind==='swing'){
+    const a=e.angle??0,w=e.width??1,r=e.range??82;
+    eg.lineStyle(10,t,alpha*.75);eg.beginPath();eg.arc(e.x,e.y,r*(.65+progress*.35),a-w,a+w);eg.strokePath();
+    eg.lineStyle(2,0xffffff,alpha*.9);eg.beginPath();eg.arc(e.x,e.y,r*(.66+progress*.35),a-w,a+w);eg.strokePath();
+   }else if(e.kind==='burst'||e.kind==='line'||e.kind==='enemyHit'){
+    const area:Area={shape:e.shape??'circle',x:e.x,y:e.y,angle:e.angle??0,range:e.range??60,width:e.width??0};
+    const ps=points(area,1);eg.fillStyle(t,alpha*.23).fillPoints(ps,true);eg.lineStyle(3,t,alpha).strokePoints(ps,true);
+    if(area.shape==='circle')eg.lineStyle(3,t,alpha*.65).strokeCircle(e.x,e.y,area.range*progress);
+   }else if(e.kind==='shot'){
+    const angle=e.angle??0;eg.lineStyle(4,t,alpha).lineBetween(e.x+Math.cos(angle)*28,e.y+Math.sin(angle)*28,e.x+Math.cos(angle)*(45+progress*30),e.y+Math.sin(angle)*(45+progress*30));
+   }else if(e.kind==='death'){eg.lineStyle(3,0xeeb2a0,alpha).strokeCircle(e.x,e.y,15+progress*30);}
+   else if(e.kind==='parry'||e.kind==='parried'||e.kind==='guard'||e.kind==='revive'){eg.lineStyle(3,e.kind==='parried'?0xfff0a1:0x9ddae8,alpha).strokeCircle(e.x,e.y,22+progress*27);}
+  }
+  this.floaters=this.floaters.filter(f=>{const p=(now-f.start)/800;if(p>=1){f.obj.destroy();return false;}f.obj.setY(f.y-p*42).setAlpha(1-p*.8);return true;});
+  for(const [id,f] of this.poses)if(now-f.born>400)this.poses.delete(id);
+  if(now-this.lastHud>=75){this.lastHud=now;this.updateHud(state);}
+ }
+ private updateHud(state:PlayerState){
+  const p=this.player,v=this.view;if(!p||!v)return;
+  const t=this.time,slots=abilities(p.loadout);
+  hud('health-value').textContent=Math.ceil(p.hp)+' / '+p.maxHp;
+  hud('health-fill').style.width=100*p.hp/p.maxHp+'%';
+  hud('resource-label').textContent=resourceName(p.loadout.kit);
+  hud('resource-value').textContent=Math.floor(p.resource)+' / '+p.maxResource;
+  hud('resource-fill').style.width=100*p.resource/p.maxResource+'%';
+  hud('resource-fill').style.background=p.loadout.kit==='warrior'?'#dc8163':p.loadout.kit==='ranger'?'#e0b568':'#78a6eb';
+  hud('combat-objective').textContent=v.complete?'ENCOUNTER CLEARED · Return to hub':v.bossSpawned?'BOSS · Obsidian Warden':`TEST ENCOUNTER · ${v.enemies.length} remaining`;
+  for(let i=0;i<slots.length;i++){
+   const button=hud('skill-'+i),a=slots[i],left=Math.max(0,p.ready[i]-t);
+   button.querySelector('.skill-name')!.textContent=a.name;button.querySelector('.skill-state')!.textContent=left>0?(left/1000).toFixed(1)+'s':a.cost?String(a.cost):'Ready';
+   button.classList.toggle('unready',left>0||p.resource<a.cost||p.reloadUntil>t||p.hp<=0);
+   button.style.setProperty('--skill-accent','#'+color[a.element].toString(16).padStart(6,'0'));
+   button.title=SLOT_KEYS[i]+' · '+a.name+(a.cost?' · '+a.cost+' '+resourceName(p.loadout.kit):'');
+  }
+  const dodge=state.dodge;
+  hud('dodge-state').textContent=dodge?dodge.charges+'/'+dodge.max+(dodge.charges<dodge.max?' · '+((dodge.rechargeTicks-dodge.recharge)/60).toFixed(1)+'s':''):'—';
+  hud('potion-state').textContent=p.potionAt>t?((p.potionAt-t)/1000).toFixed(1)+'s':'Ready';
+  hud('reload-button').hidden=p.loadout.kit!=='ranger';hud('reload-state').textContent=p.reloadUntil>t?((p.reloadUntil-t)/1000).toFixed(1)+'s':'Reload';
+  hud('combat-status').textContent=p.hp<=0?'Downed · respawn '+Math.max(0,(5000-(t-(p.deadAt??t)))/1000).toFixed(1)+'s'+(p.revive>0?' · being revived':''):p.reloadUntil>t?'Reloading · abilities locked':p.poisonUntil>t?'Poisoned':v.complete?'Practice complete':p.guardUntil>t?'Guarded':'';
+ }
+}

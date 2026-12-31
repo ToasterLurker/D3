@@ -12,11 +12,11 @@
     <div id="app">
       <header class="header">
         <div class="brand"><span class="brand-dot"></span><span>PROJECT <strong>D3</strong></span></div>
-        <div class="header-right"><span class="status" id="network-status">Connecting…</span><span class="version" id="version">v0.1.1</span></div>
+        <div class="header-right"><span class="status" id="network-status">Connecting…</span><span class="version" id="version">v0.2.0</span></div>
       </header>
       <main>
         <section class="titlebar">
-          <div><h1 id="world-title">Shared hub</h1><p>Phase 1 · Multiplayer foundation</p></div>
+          <div><h1 id="world-title">Shared hub</h1><p>Phase 2 · Combat sandbox</p></div>
           <div class="actions"><button id="debug-toggle" type="button" aria-pressed="false">Debug</button><button id="reset" type="button">Reset position</button></div>
         </section>
         <div class="layout">
@@ -24,6 +24,20 @@
             <div id="game" tabindex="0" aria-label="Game arena. Use WASD to move and mouse to aim. On touch devices, tap to move."></div>
             <div id="loading" role="status">Loading arena…</div>
             <div class="arena-top"><span><i></i> <b id="room-label">CONNECTING</b></span><span id="fps" aria-label="Frames per second">— FPS</span></div>
+            <div id="combat-objective" hidden></div>
+            <div id="combat-hud" hidden>
+              <div class="combat-bars"><div class="combat-meter"><span>Health <b id="health-value">—</b></span><div><i id="health-fill"></i></div></div><div class="combat-meter"><span><span id="resource-label">Resource</span> <b id="resource-value">—</b></span><div><i id="resource-fill"></i></div></div></div>
+              <div id="combat-status" role="status"></div>
+              <div class="hotbar">
+                <button id="skill-0" data-action="1"><kbd>LMB</kbd><span class="skill-name">Primary</span><small class="skill-state">Ready</small></button>
+                <button id="skill-1" data-action="2"><kbd>RMB</kbd><span class="skill-name">Secondary</span><small class="skill-state">Ready</small></button>
+                <button id="skill-2" data-action="8"><kbd>1</kbd><span class="skill-name">Ability</span><small class="skill-state">Ready</small></button>
+                <button id="skill-3" data-action="16"><kbd>2</kbd><span class="skill-name">Ability</span><small class="skill-state">Ready</small></button>
+                <button id="skill-4" data-action="32"><kbd>3</kbd><span class="skill-name">Ability</span><small class="skill-state">Ready</small></button>
+                <button id="skill-5" data-action="64"><kbd>4</kbd><span class="skill-name">Ability</span><small class="skill-state">Ready</small></button>
+              </div>
+              <div class="utility-bar"><button data-action="4"><kbd>Space</kbd> Dodge <small id="dodge-state">—</small></button><button data-action="256"><kbd>Q</kbd> Potion <small id="potion-state">Ready</small></button><button id="reload-button" data-action="512" hidden><kbd>R</kbd> <small id="reload-state">Reload</small></button><button data-action="128"><kbd>E</kbd> Revive</button></div>
+            </div>
             <div class="arena-bottom"><span id="coordinate">X 700 · Y 460</span><span id="input-status">READY</span></div>
           </section>
           <aside class="panel">
@@ -32,9 +46,14 @@
               <h2>Controls</h2>
               <div class="control"><div class="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></div><span>Move</span></div>
               <div class="control"><kbd>Mouse</kbd><span>Aim</span></div>
-              <div class="control"><kbd>LMB</kbd><span>Primary input</span></div>
-              <div class="control"><kbd>RMB</kbd><span>Secondary input</span></div>
-              <p class="touch-note">Touch: tap or drag to move.</p>
+              <div class="control"><kbd>LMB</kbd><span>Primary attack</span></div>
+              <div class="control"><kbd>RMB</kbd><span>Secondary attack</span></div>
+              <div class="control"><kbd>1–4</kbd><span>Kit abilities</span></div>
+              <div class="control"><kbd>Space</kbd><span>Dodge</span></div>
+              <div class="control"><kbd>Q</kbd><span>Potion</span></div>
+              <div class="control"><kbd>R</kbd><span>Ranger reload</span></div>
+              <div class="control"><kbd>E</kbd><span>Hold to revive</span></div>
+              <p class="touch-note">Touch: tap or drag to move, tap hotbar to attack.</p>
             </section>
             <section class="panel-section">
               <h2>Simulation</h2>
@@ -45,13 +64,11 @@
               <div class="metric"><span>Protocol</span><strong id="protocol">v1</strong></div>
             </section>
             <section class="panel-section last">
-              <h2>Prototype</h2>
-              <ul><li>Movement and independent aiming</li><li>Solid terrain and boundary collision</li><li>Mouse input feedback</li><li>Responsive viewport</li></ul>
-              <p>Combat and actual rift encounters arrive in later phases.</p>
+              <h2>Combat practice</h2><ul><li>Pick a test kit in the hub, then open an instance.</li><li>Watch the growing dotted area and two warning flashes.</li><li>Warrior: press 1 just after the final flash to parry eligible attacks.</li><li>Defeat the pack and the Obsidian Warden.</li></ul>
             </section>
           </aside>
         </div>
-        <footer><a href="https://github.com/ToasterLurker/D3/blob/main/ROADMAP.md" target="_blank" rel="noopener noreferrer">Development roadmap</a><span>Phase 1 · Prototype</span></footer>
+        <footer><a href="https://github.com/ToasterLurker/D3/blob/main/ROADMAP.md" target="_blank" rel="noopener noreferrer">Development roadmap</a><span>Phase 2 · Prototype</span></footer>
       </main>
     </div>
     <script type="module" src="/src/client/main.ts"></script>

@@ -1,14 +1,18 @@
 import { DurableObject } from 'cloudflare:workers';
 import { PartyBook, HUB, PALETTE, moveAuthoritative } from '../shared/multiplayer.ts';
 import type { Profile, Presence, PartyData, WorldView } from '../shared/multiplayer.ts';
-import { createPlayer } from '../shared/simulation.ts';
+import { createPlayer, combatPosition } from '../shared/simulation.ts';
 import type { PlayerState } from '../shared/simulation.ts';
 import { isInputFrame } from '../shared/protocol.ts';
 import type { InputFrame } from '../shared/protocol.ts';
 import { applyInputBatch, initialBudget, isInputBatch } from '../shared/prediction.ts';
 import type { TickBudget } from '../shared/prediction.ts';
+import { DEFAULT_LOADOUT, validLoadout } from '../shared/combat-data.ts';
+import type { Loadout } from '../shared/combat-data.ts';
+import { newBattle, addCombatant, advanceBattle, combatInput, combatView } from '../shared/combat.ts';
+import type { Battle } from '../shared/combat.ts';
 interface Env { WORLD:DurableObjectNamespace<GameWorld>; ASSETS:Fetcher }
-interface Connection { profile:Profile; room:string; position:PlayerState; seq:number; lastAt:number; previous:InputFrame|null; commandAt:number; mode?:'legacy'|'batch'; budget?:TickBudget; packets?:{at:number;credit:number}; ws:WebSocket }
+interface Connection { profile:Profile; room:string; position:PlayerState; seq:number; lastAt:number; previous:InputFrame|null; commandAt:number; loadout?:Loadout; mode?:'legacy'|'batch'; budget?:TickBudget; packets?:{at:number;credit:number}; ws:WebSocket }
 type Attachment=Omit<Connection,'ws'>;
 const json=(value:unknown,status=200,headers:Record<string,string>={})=>Response.json(value,{status,headers:{'Cache-Control':'no-store',...headers}});
 const token=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -17,7 +21,7 @@ export default {
   async fetch(req:Request,env:Env):Promise<Response>{
     const url=new URL(req.url);
     if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);
-    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:1,version:'0.1.1'});
+    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:2,version:'0.2.0'});
     if(!((url.pathname==='/api/session'&&req.method==='POST')||(url.pathname==='/api/socket'&&req.method==='GET'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')))return json({error:'Not found'},404);
     if(req.headers.get('Origin')!==url.origin)return json({error:'Origin rejected'},403);
     return env.WORLD.get(env.WORLD.idFromName('phase-one-world')).fetch(req);
@@ -27,6 +31,7 @@ export class GameWorld extends DurableObject<Env>{
   private book=new PartyBook();
   private connected=new Map<string,Connection>();
   private profiles=new Map<string,Profile>();
+  private battles=new Map<string,{battle:Battle;lastAt:number;sentAt:number;savedAt:number}>();
   private sessionRate=new Map<string,{count:number;until:number}>();
   constructor(ctx:DurableObjectState,env:Env){
     super(ctx,env);
@@ -36,7 +41,52 @@ export class GameWorld extends DurableObject<Env>{
         const a=ws.deserializeAttachment() as Attachment|null;
         if(a){const c={...a,ws};this.connected.set(a.profile.id,c);this.profiles.set(a.profile.id,a.profile);}
       }
+      for(const c of this.connected.values())if(c.room!==HUB)await this.ensureBattle(c);
     });
+  }
+  private async ensureBattle(c:Connection){
+    let entry=this.battles.get(c.room);
+    if(!entry){
+      const stored=await this.ctx.storage.get<Battle>('battle:'+c.room);
+      const now=Date.now();
+      entry={battle:stored??newBattle(this.book.party(c.profile.id)?.members.length??1),lastAt:now,sentAt:0,savedAt:now};
+      this.battles.set(c.room,entry);
+    }
+    const p=addCombatant(entry.battle,c.profile.id,c.loadout??DEFAULT_LOADOUT);
+    if(!c.position.dodge)c.position=combatPosition(c.position,p.loadout.stats.dex);
+    c.position.downed=p.hp<=0;p.interact=false;p.actions=0;
+    this.attach(c);
+    return entry;
+  }
+  private occupants(room:string){return [...this.connected.values()].filter(c=>c.room===room);}
+  private advanceRoom(room:string,now:number){
+    const entry=this.battles.get(room);
+    if(!entry)return null;
+    const members=this.occupants(room);
+    if(members.length)advanceBattle(entry.battle,members.map(c=>({id:c.profile.id,position:c.position})),now-entry.lastAt);
+    entry.lastAt=now;
+    return entry;
+  }
+  private sendBattle(room:string,now:number,force=false){
+    const entry=this.battles.get(room);
+    if(!entry||(!force&&now-entry.sentAt<48))return;
+    entry.sentAt=now;
+    const members=this.occupants(room),view=combatView(entry.battle,room,new Set(members.map(c=>c.profile.id)));
+    for(const c of members)this.send(c,view);
+  }
+  private async saveBattle(room:string,force=false){
+    const entry=this.battles.get(room);
+    if(!entry||(!force&&Date.now()-entry.savedAt<12000))return;
+    entry.savedAt=Date.now();
+    if(!this.book.data.parties.some(p=>p.active===room)&&!this.occupants(room).length){
+      this.battles.delete(room);await this.ctx.storage.delete('battle:'+room);return;
+    }
+    await this.ctx.storage.put('battle:'+room,entry.battle);
+    if(!this.occupants(room).length)this.battles.delete(room);
+  }
+  private async cleanupBattles(){
+    const active=new Set(this.book.data.parties.map(p=>p.active).filter(Boolean));
+    for(const room of this.battles.keys())if(!active.has(room)){this.battles.delete(room);await this.ctx.storage.delete('battle:'+room);}
   }
   private async authenticate(req:Request){
     const t=req.headers.get('Cookie')?.match(/(?:^|;\s*)d3_guest=([a-f0-9]{64})(?:;|$)/)?.[1];
@@ -74,10 +124,12 @@ export class GameWorld extends DurableObject<Env>{
     const active=this.book.party(profile.id)?.active;
     const room=saved?.room===active&&active?active:HUB;
     const position=saved?.room===room?saved.position:createPlayer();
+    const loadout=previous?.loadout??await this.ctx.storage.get<Loadout>('loadout:'+profile.id)??DEFAULT_LOADOUT;
     const pair=new WebSocketPair(),[client,server]=Object.values(pair);
     this.ctx.acceptWebSocket(server);
-    const c:Connection={profile,room,position,seq:-1,lastAt:Date.now(),previous:null,commandAt:0,ws:server};
+    const c:Connection={profile,room,position,seq:-1,lastAt:Date.now(),previous:null,commandAt:0,loadout,ws:server};
     this.connected.set(profile.id,c);this.profiles.set(profile.id,profile);this.attach(c);
+    if(room!==HUB)await this.ensureBattle(c);
     if(previous)previous.ws.close(4001,'Session opened in another tab');
     await this.broadcast();
     return new Response(null,{status:101,webSocket:client});
@@ -93,15 +145,19 @@ export class GameWorld extends DurableObject<Env>{
       const p=this.book.party(c.profile.id);
       const party=p?{...p,people:await Promise.all(p.members.map(async id=>({...await this.profile(id),online:this.connected.has(id),room:this.connected.get(id)?.room??'offline'})))}:null;
       const invites=await Promise.all(this.book.data.invites.filter(i=>i.to===c.profile.id&&i.expires>Date.now()).map(async i=>({party:i.party,from:await this.profile(i.from)})));
-      const message:WorldView={type:'world',self:c.profile,room:c.room,players:all.filter(a=>a.room===c.room).map(a=>this.presence(a)),hub:c.room===HUB?all.filter(a=>a.room===HUB).map(a=>a.profile):[],party,invites};
+      const message:WorldView={type:'world',loadout:c.loadout??DEFAULT_LOADOUT,self:c.profile,room:c.room,players:all.filter(a=>a.room===c.room).map(a=>this.presence(a)),hub:c.room===HUB?all.filter(a=>a.room===HUB).map(a=>a.profile):[],party,invites};
       this.send(c,message);
     }
+    for(const room of new Set(all.map(c=>c.room)))if(room!==HUB)this.sendBattle(room,Date.now(),true);
   }
   private async transfer(id:string,room:string){
     const c=this.connected.get(id);
-    const position=createPlayer();
-    if(c){c.room=room;c.position=position;c.previous=null;c.lastAt=Date.now();this.attach(c);}
+    const previousRoom=c?.room;
+    if(previousRoom&&previousRoom!==HUB)this.advanceRoom(previousRoom,Date.now());
+    let position=createPlayer();
+    if(c){c.room=room;c.position=position;c.previous=null;c.lastAt=Date.now();if(room!==HUB)await this.ensureBattle(c);position=c.position;this.attach(c);}
     await this.ctx.storage.put('location:'+id,{room,position});
+    if(previousRoom&&previousRoom!==HUB)await this.saveBattle(previousRoom,true);
   }
   private async finishReady(){
     for(const p of this.book.data.parties){
@@ -127,11 +183,14 @@ export class GameWorld extends DurableObject<Env>{
       if(packetCredit<1){ws.close(1008,'Input rate exceeded');return;}
       c.packets={at:now,credit:packetCredit-1};
       c.mode='batch';
-      const result=applyInputBatch(c.position,m.frames,c.budget??initialBudget(now),now);
+      const entry=c.room!==HUB?this.advanceRoom(c.room,now):null;
+      const combatant=entry?.battle.players[c.profile.id];
+      const result=applyInputBatch(c.position,m.frames,c.budget??initialBudget(now),now,entry&&combatant?(position,frame,previous)=>combatInput(entry.battle,{id:c.profile.id,position},combatant,frame,previous):undefined);
       c.position=result.state;c.budget=result.budget;
       // Acknowledge every received tick, including ticks denied by the server speed budget.
       c.seq=m.frames[m.frames.length-1].sequence;c.lastAt=now;this.attach(c);
       for(const other of this.connected.values())if(other.room===c.room)this.send(other,{type:'position',player:this.presence(c),sequence:c.seq,room:c.room});
+      if(entry){this.sendBattle(c.room,now);await this.saveBattle(c.room);}
       return;
     }
     if(m.type==='input'){
@@ -141,15 +200,21 @@ export class GameWorld extends DurableObject<Env>{
       const now=Date.now();
       if(now-c.lastAt<35)return;
       c.mode='legacy';
+      if(c.room!==HUB)this.advanceRoom(c.room,now);
       c.position=moveAuthoritative(c.position,{...m.frame,moveX:c.previous?.moveX??0,moveY:c.previous?.moveY??0},now-c.lastAt);
       c.seq=m.frame.sequence;c.lastAt=now;c.previous=m.frame;this.attach(c);
       for(const other of this.connected.values())if(other.room===c.room)this.send(other,{type:'position',player:this.presence(c),sequence:c.seq,room:c.room});
+      if(c.room!==HUB){this.sendBattle(c.room,now);await this.saveBattle(c.room);}
       return;
     }
     const now=Date.now();if(now-c.commandAt<120)return;c.commandAt=now;this.attach(c);
     const id=c.profile.id;
     try{
       switch(m.type){
+        case 'loadout':{
+          if(c.room!==HUB||!validLoadout(m.loadout))throw Error('Choose a valid test kit in the hub.');
+          c.loadout=m.loadout;this.attach(c);await this.ctx.storage.put('loadout:'+id,c.loadout);break;
+        }
         case 'profile':{
           if(typeof m.name!=='string'||! /^[\p{L}\p{N} _-]{2,24}$/u.test(m.name.trim())||typeof m.color!=='string'||!PALETTE.includes(m.color))throw Error('Use 2–24 letters, numbers, spaces, underscores or hyphens.');
           c.profile={...c.profile,name:m.name.trim(),color:m.color};this.profiles.set(id,c.profile);this.attach(c);
@@ -161,17 +226,26 @@ export class GameWorld extends DurableObject<Env>{
         }
         case 'accept':if(typeof m.party!=='string'||c.room!==HUB)throw Error('Invalid invite.');else this.book.accept(id,m.party,now);break;
         case 'decline':if(typeof m.party==='string')this.book.decline(id,m.party);else throw Error('Invalid invite.');break;
-        case 'leave':this.book.leave(id);await this.transfer(id,HUB);break;
+        case 'leave':{
+          const party=this.book.party(id),room=party?.active;
+          this.book.leave(id);await this.transfer(id,HUB);
+          if(room&&party?.members.length===0){this.battles.delete(room);await this.ctx.storage.delete('battle:'+room);}break;
+        }
         case 'open':if(c.room!==HUB)throw Error('Open instances from the hub.');else this.book.open(id,this.online());break;
         case 'ready':if(typeof m.yes!=='boolean')throw Error('Invalid response.');else this.book.respond(id,m.yes);break;
         case 'cancel':this.book.cancel(id);break;
         case 'enter':if(c.room!==HUB)throw Error('Already in an instance.');else await this.transfer(id,this.book.canEnter(id));break;
         case 'return':if(c.room!==HUB)await this.transfer(id,HUB);break;
-        case 'close':for(const member of this.book.close(id,this.online()))await this.transfer(member,HUB);break;
+        case 'close':{
+          const room=this.book.party(id)?.active,members=this.book.close(id,this.online());
+          for(const member of members)await this.transfer(member,HUB);
+          if(room&&members.length){this.battles.delete(room);await this.ctx.storage.delete('battle:'+room);}break;
+        }
         case 'cancelClose':this.book.cancelClose(id);break;
         default:throw Error('Unknown command.');
       }
       await this.finishReady();
+      await this.cleanupBattles();
       await this.ctx.storage.put('parties',this.book.data);
       await this.broadcast();
     }catch(e){this.send(c,{type:'notice',text:e instanceof Error?e.message:'Request failed.'});}
@@ -179,7 +253,8 @@ export class GameWorld extends DurableObject<Env>{
   async webSocketClose(ws:WebSocket){
     const a=ws.deserializeAttachment() as Attachment|null;
     if(!a||this.connected.get(a.profile.id)?.ws!==ws)return;
-    const c=this.connected.get(a.profile.id)!;this.connected.delete(a.profile.id);
+    const c=this.connected.get(a.profile.id)!;if(c.room!==HUB)this.advanceRoom(c.room,Date.now());this.connected.delete(a.profile.id);
+    if(c.room!==HUB)await this.saveBattle(c.room,true);
     await this.ctx.storage.put('location:'+a.profile.id,{room:c.room,position:c.position});
     this.book.disconnect(a.profile.id);await this.finishReady();
     await this.ctx.storage.put('parties',this.book.data);await this.broadcast();

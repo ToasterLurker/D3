@@ -1,5 +1,8 @@
 import { HUB, PALETTE } from '../shared/multiplayer.ts';
 import type { WorldView, ServerMessage, Presence } from '../shared/multiplayer.ts';
+import { DEFAULT_LOADOUT, WEAPONS, KITS } from '../shared/combat-data.ts';
+import type { Loadout } from '../shared/combat-data.ts';
+import type { CombatView } from '../shared/combat.ts';
 import type { InputFrame } from '../shared/protocol.ts';
 import { directionChanged, INPUT_SEND_MS, MAX_INPUT_BATCH } from '../shared/prediction.ts';
 export class Network {
@@ -7,6 +10,7 @@ export class Network {
   onWorld:(world:WorldView,previous:WorldView|null)=>void=()=>{};
   onPosition:(player:Presence,sequence:number)=>void=()=>{};
   onDisconnect:()=>void=()=>{};
+  onCombat:(view:CombatView)=>void=()=>{};
   private ws:WebSocket|null=null;
   private retry=1000;
   private stopped=false;
@@ -48,6 +52,7 @@ export class Network {
           }
           this.onPosition(m.player,m.sequence);
         }
+        else if(m.type==='combat'&&m.room===this.world?.room)this.onCombat(m);
         else if(m.type==='notice')this.notice(m.text);
       };
       ws.onclose=e=>{
@@ -66,10 +71,11 @@ export class Network {
   input(frame:InputFrame):boolean{
     if(!this.world||this.ws?.readyState!==WebSocket.OPEN)return false;
     const moving=Math.hypot(frame.moveX,frame.moveY)>0.01;
-    const changed=directionChanged(this.lastFrame,frame);
+    const battle=this.world.room!==HUB;
+    const changed=directionChanged(this.lastFrame,frame)||(battle&&this.lastFrame?.actions!==frame.actions);
     const aim=[Math.round(frame.aimX/12),Math.round(frame.aimY/12)].join(',');
     this.lastFrame=frame;
-    if(!moving&&!changed&&aim===this.lastAim){this.flushIfDue();return false;}
+    if(!battle&&!moving&&!changed&&aim===this.lastAim){this.flushIfDue();return false;}
     this.lastAim=aim;
     this.unsent.push(frame);
     if(changed||this.unsent.length>=MAX_INPUT_BATCH)this.flush();
@@ -103,6 +109,22 @@ export class Network {
     PALETTE.forEach((v,i)=>{const o=document.createElement('option');o.value=v;o.textContent=['Mint','Gold','Blue','Violet','Rose','Lime'][i];color.append(o);});color.value=w.self.color;
     const save=button('Save',()=>{});save.type='submit';form.onsubmit=e=>{e.preventDefault();this.command('profile',{name:name.value,color:color.value});};
     form.append(name,color,save);root.append(form);
+    if(w.room===HUB){
+      root.append(el('h2','Combat test kit'));
+      const kitForm=document.createElement('form');kitForm.className='profile-form kit-form';
+      const l=w.loadout??DEFAULT_LOADOUT;
+      const field=(title:string,values:string[],value:string)=>{
+        const label=el('label',title);const select=document.createElement('select');
+        select.setAttribute('aria-label',title);for(const item of values){const o=document.createElement('option');o.value=item;o.textContent=item[0].toUpperCase()+item.slice(1);select.append(o);}select.value=value;label.append(select);return {label,select};
+      };
+      const weapon=field('Weapon',WEAPONS,l.weapon),kit=field('Playstyle',KITS,l.kit);
+      const choices=el('div','','kit-choice');choices.append(weapon.label,kit.label);kitForm.append(choices);
+      const stats=el('div','','stats-fields'),inputs={} as Record<'str'|'dex'|'int',HTMLInputElement>;
+      for(const key of ['str','dex','int'] as const){const label=el('label',key.toUpperCase()),input=document.createElement('input');input.type='number';input.min='0';input.max='50';input.step='1';input.value=String(l.stats[key]);input.setAttribute('aria-label',key.toUpperCase());inputs[key]=input;label.append(input);stats.append(label);}
+      const saveKit=button('Apply kit',()=>{});saveKit.type='submit';
+      kitForm.append(stats,saveKit);kitForm.onsubmit=e=>{e.preventDefault();const loadout:Loadout={weapon:weapon.select.value as Loadout['weapon'],kit:kit.select.value as Loadout['kit'],stats:{str:Number(inputs.str.value),dex:Number(inputs.dex.value),int:Number(inputs.int.value)}};this.command('loadout',{loadout});};
+      root.append(kitForm,el('p','Temporary stats and abilities for combat testing.'));
+    }
     const p=w.party;
     root.append(el('h2',p?'Party · '+p.members.length+'/4':'Party'));
     if(p){
@@ -117,9 +139,9 @@ export class Network {
         if(p.closeVotes)root.append(el('p','Close votes: '+p.closeVotes.length+'/'+p.people.filter(x=>x.online).length));
         if(!p.closeVotes?.includes(w.self.id))root.append(button(p.closeVotes?'Agree to close':'Close instance',()=>this.command('close')));
         if(p.closeVotes)root.append(button('Cancel close',()=>this.command('cancelClose')));
-      }else root.append(button('Open instance',()=>this.command('open')));
+      }else root.append(button('Open encounter',()=>this.command('open')));
       root.append(button('Leave party',()=>this.command('leave')));
-    }else root.append(button('Open solo instance',()=>this.command('open')));
+    }else root.append(button('Open solo encounter',()=>this.command('open')));
     for(const invite of w.invites){const r=row(invite.from.name+' invited you',button('Join',()=>this.command('accept',{party:invite.party})));r.append(button('Pass',()=>this.command('decline',{party:invite.party})));root.append(r);}
     if(w.room===HUB){
       root.append(el('h2','Hub players · '+w.hub.length));

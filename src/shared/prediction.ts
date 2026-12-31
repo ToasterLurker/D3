@@ -11,13 +11,13 @@ export interface TickBudget { at:number; credit:number }
 export function initialBudget(now:number):TickBudget{return {at:now,credit:INITIAL_CREDIT};}
 
 /** Authoritative 60Hz tick allowance, replenished only by the server clock. */
-export function applyInputBatch(position:PlayerState,frames:readonly InputFrame[],budget:TickBudget,now:number){
+export function applyInputBatch(position:PlayerState,frames:readonly InputFrame[],budget:TickBudget,now:number,onTick?:(next:PlayerState,frame:InputFrame,previous:PlayerState)=>void){
   const elapsed=Math.max(0,now-budget.at);
   let credit=Math.min(MAX_CREDIT,budget.credit+elapsed/1000/FIXED_DT);
   let state=position,applied=0;
   for(const frame of frames){
     if(credit+1e-8<1)break;
-    state=stepPlayer(state,frame,FIXED_DT);credit=Math.max(0,credit-1);applied++;
+    const previous=state;state=stepPlayer(state,frame,FIXED_DT);onTick?.(state,frame,previous);credit=Math.max(0,credit-1);applied++;
   }
   return {state,applied,budget:{at:Math.max(now,budget.at),credit}};
 }

@@ -1,6 +1,8 @@
 import Phaser from 'phaser';
 import './style.css';
 import { Network } from './network.ts';
+import { CombatVisual } from './combat-visual.ts';
+import { DEFAULT_LOADOUT } from '../shared/combat-data.ts';
 import type { Presence } from '../shared/multiplayer.ts';
 const net=new Network();
 import { ARENA } from '../shared/arena.ts';
@@ -15,7 +17,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.1.1';
+const BUILD_VERSION = '0.2.0';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -40,6 +42,9 @@ class ArenaScene extends Phaser.Scene {
   private remoteArt!:Phaser.GameObjects.Graphics;
   private prediction=new PredictionHistory();
   private visualOffset={x:0,y:0};
+  private combat!:CombatVisual;
+  private actionPulse=0;
+  private touchActions=0;
 
   constructor() { super('arena'); }
   create() {
@@ -50,9 +55,20 @@ class ArenaScene extends Phaser.Scene {
     this.remoteArt = this.add.graphics().setDepth(2);
     this.effects = this.add.graphics().setDepth(4);
     this.debugArt = this.add.graphics().setDepth(5);
+    this.combat=new CombatVisual(this);
     const keyboard = this.input.keyboard!;
-    this.keys = keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT') as Record<string, Phaser.Input.Keyboard.Key>;
-    // Do not capture text entry in the character form.
+    this.keys = keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,ONE,TWO,THREE,FOUR,SPACE,Q,R,E',false) as Record<string, Phaser.Input.Keyboard.Key>;
+    const actionKeys:Record<string,number>={Digit1:Action.Ability1,Digit2:Action.Ability2,Digit3:Action.Ability3,Digit4:Action.Ability4,Space:Action.Dodge,KeyQ:Action.Potion,KeyR:Action.Reload,KeyE:Action.Interact};
+    window.addEventListener('keydown',e=>{
+      if(['INPUT','SELECT','TEXTAREA','BUTTON'].includes(document.activeElement?.tagName??'')||!actionKeys[e.code])return;
+      if(net.world?.room!=='hub'){e.preventDefault();if(!e.repeat)this.actionPulse|=actionKeys[e.code];}
+    });
+    for(const button of document.querySelectorAll<HTMLButtonElement>('#combat-hud button[data-action]')){
+      const action=Number(button.dataset.action);
+      button.addEventListener('pointerdown',e=>{e.preventDefault();this.actionPulse|=action;this.touchActions|=action;button.setPointerCapture(e.pointerId);});
+      const release=()=>{this.touchActions&=~action;};
+      button.addEventListener('pointerup',release);button.addEventListener('pointercancel',release);button.addEventListener('lostpointercapture',release);
+    }
     const canvas = this.game.canvas;
     canvas.setAttribute('aria-label', 'Top-down geometric test arena');
     canvas.addEventListener('contextmenu', (event) => event.preventDefault());
@@ -70,17 +86,18 @@ class ArenaScene extends Phaser.Scene {
       }
       if (p.button !== 0 && p.button !== 2) return;
       const secondary = p.button === 2;
+      this.actionPulse|=secondary?Action.Secondary:Action.Primary;
       const position = this.worldPoint(p);
       this.aim = position;
       const angle = Math.atan2(position.y-this.state.y, position.x-this.state.x);
-      this.feedback.push({time:this.time.now,angle,color:secondary?0xdaa66c:0x7be3c3,x:this.state.x,y:this.state.y,secondary});
+      if(net.world?.room==='hub'||!net.world)this.feedback.push({time:this.time.now,angle,color:secondary?0xdaa66c:0x7be3c3,x:this.state.x,y:this.state.y,secondary});
       if (this.feedback.length>12) this.feedback.shift();
       this.lastInput = secondary ? 'SECONDARY' : 'PRIMARY';
       this.lastFeedbackAt = this.time.now;
     });
     this.input.on('gameout', () => { this.pointerInside = false; });
     this.game.events.on(Phaser.Core.Events.BLUR, () => {
-      keyboard.resetKeys();
+      keyboard.resetKeys();this.actionPulse=0;this.touchActions=0;
       this.touchTarget = null;
       this.pointerInside = false;
     });
@@ -104,12 +121,12 @@ class ArenaScene extends Phaser.Scene {
     });
     net.onWorld=(w,previous)=>{
       const own=w.players.find(p=>p.id===w.self.id);
-      if(own&&(!previous||previous.room!==w.room)){this.state={x:own.x,y:own.y,angle:own.angle};this.touchTarget=null;this.prediction.clear();this.visualOffset={x:0,y:0};this.feedback=[];}
+      if(own&&(!previous||previous.room!==w.room)){this.state={x:own.x,y:own.y,angle:own.angle,dodge:own.dodge,downed:own.downed};this.combat.clear();this.actionPulse=0;this.touchActions=0;this.touchTarget=null;this.prediction.clear();this.visualOffset={x:0,y:0};this.feedback=[];}
       const ids=new Set(w.players.filter(p=>p.id!==w.self.id).map(p=>p.id));
       for(const [id,r] of this.others)if(!ids.has(id)){r.name.destroy();this.others.delete(id);}
       for(const p of w.players)if(p.id!==w.self.id)this.updateRemote(p);
-      $('world-title').textContent=w.room==='hub'?'Shared hub':'Private instance';
-      $('room-label').textContent=w.room==='hub'?'SHARED HUB':'PRIVATE INSTANCE';
+      $('world-title').textContent=w.room==='hub'?'Shared hub':'Combat arena';
+      $('room-label').textContent=w.room==='hub'?'SHARED HUB':'COMBAT ARENA';
       $<HTMLButtonElement>('reset').hidden=true;
     };
     net.onPosition=(p,sequence)=>{
@@ -121,11 +138,12 @@ class ArenaScene extends Phaser.Scene {
         const dx=this.state.x+this.visualOffset.x-corrected.x;
         const dy=this.state.y+this.visualOffset.y-corrected.y;
         this.visualOffset=Math.hypot(dx,dy)<=40?{x:dx,y:dy}:{x:0,y:0};
-        this.state={x:corrected.x,y:corrected.y,angle:this.state.angle};
+        this.state={x:corrected.x,y:corrected.y,angle:this.state.angle,dodge:corrected.dodge,downed:corrected.downed};
       }
       else this.updateRemote(p);
     };
-    net.onDisconnect=()=>{
+    net.onCombat=(v)=>{if(net.world){this.combat.receive(v,net.world.self.id);const own=v.players.find(p=>p.id===net.world?.self.id);if(own)this.state.downed=own.hp<=0;}};
+    net.onDisconnect=()=>{this.combat.clear();this.state.dodge=undefined;this.state.downed=false;
       for(const r of this.others.values())r.name.destroy();this.others.clear();this.prediction.clear();this.visualOffset={x:0,y:0};
       $('world-title').textContent='Offline practice';$('room-label').textContent='OFFLINE';
       $<HTMLButtonElement>('reset').hidden=false;
@@ -198,7 +216,15 @@ class ArenaScene extends Phaser.Scene {
     }
     if(this.pointerInside && !this.input.activePointer.wasTouch) this.aim=this.worldPoint(this.input.activePointer);
     const p=this.input.activePointer;
-    const actions=p.wasTouch?0:(p.leftButtonDown()?Action.Primary:0)|(p.rightButtonDown()?Action.Secondary:0);
+    const inBattle=!!net.world&&net.world.room!=='hub';
+    let actions=0;
+    if(inBattle&&!editing){
+      actions=this.actionPulse|this.touchActions;
+      if(!p.wasTouch&&this.pointerInside)actions|=(p.leftButtonDown()?Action.Primary:0)|(p.rightButtonDown()?Action.Secondary:0);
+      if(down('ONE'))actions|=Action.Ability1;if(down('TWO'))actions|=Action.Ability2;if(down('THREE'))actions|=Action.Ability3;if(down('FOUR'))actions|=Action.Ability4;
+      if(down('SPACE'))actions|=Action.Dodge;if(down('Q'))actions|=Action.Potion;if(down('R'))actions|=Action.Reload;if(down('E'))actions|=Action.Interact;
+    }
+    this.actionPulse=0;
     return {version:PROTOCOL_VERSION,sequence:this.seq++,moveX:mx,moveY:my,aimX:this.aim.x,aimY:this.aim.y,actions};
   }
   update(time:number,delta:number) {
@@ -207,6 +233,7 @@ class ArenaScene extends Phaser.Scene {
     while(this.acc>=FIXED_DT){
       frame=this.frame();
       this.state=stepPlayer(this.state,frame,FIXED_DT);
+      this.combat.predict(frame,this.state);
       if(net.input(frame))this.prediction.record(frame);
       this.acc-=FIXED_DT;
     }
@@ -217,6 +244,7 @@ class ArenaScene extends Phaser.Scene {
     this.cameras.main.centerOn(this.state.x+this.visualOffset.x,this.state.y+this.visualOffset.y);
     this.renderPlayer();
     this.renderRemote(delta);
+    this.combat.render(delta,this.state);
     this.renderEffects(time);
     this.debugArt.clear();
     if(this.debug){
@@ -247,7 +275,8 @@ class ArenaScene extends Phaser.Scene {
       g.fillStyle(0x0a1014,0.36).fillCircle(p.x+3,p.y+5,ARENA.radius+6);
       g.fillStyle(parseInt(t.color.slice(1),16),1).fillCircle(p.x,p.y,ARENA.radius);
       g.lineStyle(2,0xc7e2db,0.9).strokeCircle(p.x,p.y,ARENA.radius);
-      g.lineStyle(5,0xe0e6dc,1).lineBetween(p.x+Math.cos(p.angle)*15,p.y+Math.sin(p.angle)*15,p.x+Math.cos(p.angle)*35,p.y+Math.sin(p.angle)*35);
+      this.combat.drawWeapon(g,t.id,p.x,p.y,p.angle);
+      this.combat.drawPlayerStatus(g,t.id,p.x,p.y,!!t.dodge?.ticks);
       r.name.setPosition(p.x,p.y-33);
     }
   }
@@ -260,16 +289,8 @@ class ArenaScene extends Phaser.Scene {
     g.fillStyle(net.world?parseInt(net.world.self.color.slice(1),16):0x63bda6,1).fillCircle(x,y,ARENA.radius);
     g.lineStyle(2,0xc7f5e6,1).strokeCircle(x,y,ARENA.radius);
     const f={x:Math.cos(angle),y:Math.sin(angle)},s={x:-f.y,y:f.x};
-    // Directional weapon indicator and small facing chevron.
-    g.fillStyle(0xe0e6dc,1);
-    const base={x:x+f.x*11+s.x*12,y:y+f.y*11+s.y*12};
-    g.fillPoints([
-      {x:base.x+s.x*3,y:base.y+s.y*3},
-      {x:base.x-s.x*3,y:base.y-s.y*3},
-      {x:base.x+f.x*26-s.x*2,y:base.y+f.y*26-s.y*2},
-      {x:base.x+f.x*31,y:base.y+f.y*31},
-      {x:base.x+f.x*26+s.x*2,y:base.y+f.y*26+s.y*2}
-    ],true);
+    this.combat.drawWeapon(g,net.world?.self.id??'',x,y,angle,net.world?.loadout??DEFAULT_LOADOUT);
+    this.combat.drawPlayerStatus(g,net.world?.self.id??'',x,y,!!this.state.dodge?.ticks);
     g.fillStyle(0x203730,1).fillPoints([
       {x:x+f.x*10,y:y+f.y*10},{x:x-f.x*3+s.x*5,y:y-f.y*3+s.y*5},{x:x-f.x*3-s.x*5,y:y-f.y*3-s.y*5}
     ],true);

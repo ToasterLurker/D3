@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Action, FIXED_DT } from '../src/shared/protocol.ts';
+import { createPlayer, combatPosition, stepPlayer, canOccupy } from '../src/shared/simulation.ts';
+import { newBattle, addCombatant, combatInput, advanceBattle, areaContains, telegraphStage, nextWaypoint, segmentClear } from '../src/shared/combat.ts';
+import { DEFAULT_LOADOUT, statDamage, cooldownFactor, dodgeCharges, dodgeRecharge, PARRY_WINDOW, abilities, abilityCooldown } from '../src/shared/combat-data.ts';
+const frame=(actions=0,aimX=900,aimY=460,mx=0,my=0,sequence=1)=>({version:1,sequence,moveX:mx,moveY:my,aimX,aimY,actions});
+const kit=(weapon='sword',kit='warrior',stats={str:10,dex:0,int:10})=>({weapon,kit,stats});
+function setup(loadout=kit()){
+ const b=newBattle(),p=addCombatant(b,'player',loadout),a={id:'player',position:combatPosition(createPlayer(),loadout.stats.dex)};return {b,p,a};
+}
+function tick(b,actors,ms){while(ms>0){const d=Math.min(25,ms);advanceBattle(b,actors,d);ms-=d;}}
+function place(e,x,y){e.x=x;e.y=y;e.nextAt=999999;e.attack=null;}
+function act(b,a,p,actions,aimX=900,aimY=460){const f=frame(actions,aimX,aimY),old=a.position;a.position=stepPlayer(old,f,FIXED_DT);combatInput(b,a,p,f,old);}
+test('approved scaling, primary attack speed, cooldown and dodge caps',()=>{
+ assert.equal(statDamage(20,'S',10),28);assert.equal(statDamage(20,'A',10),25);
+ assert.equal(statDamage(0,'B',10),4);assert.equal(cooldownFactor(25),.85);assert.equal(cooldownFactor(50),.85);
+ assert.equal(dodgeCharges(24),1);assert.equal(dodgeCharges(50),3);assert.equal(dodgeRecharge(50),3750);assert.equal(dodgeRecharge(100),3750);
+ const l=kit();assert.ok(abilityCooldown(l,abilities(l)[0],0)<abilities(l)[0].cd);
+});
+test('melee applies damage only in cone and respects cooldown, rage and walls',()=>{
+ const {b,p,a}=setup(),e=b.enemies[0],out=b.enemies[1];place(e,760,460);place(out,640,460);
+ const hp=e.hp,hpOut=out.hp;act(b,a,p,Action.Primary);
+ assert.equal(e.hp,hp-23);assert.equal(out.hp,hpOut);assert.ok(p.resource>0);const first=e.hp;
+ act(b,a,p,Action.Primary);assert.equal(e.hp,first);
+ tick(b,[a],500);act(b,a,p,Action.Primary);assert.ok(e.hp<first);
+});
+test('bow projectile and staff burst mechanically differ, weapon attacks do not cost ammo/mana',()=>{
+ const one=setup(kit('bow','ranger'));const e=one.b.enemies[0];place(e,850,460);
+ const hp=e.hp,ammo=one.p.resource;act(one.b,one.a,one.p,Action.Primary);assert.equal(e.hp,hp);assert.equal(one.p.resource,ammo);
+ tick(one.b,[one.a],250);assert.ok(e.hp<hp);
+ const two=setup(kit('staff','elemental'));place(two.b.enemies[0],850,460);const before=two.b.enemies[0].hp;
+ act(two.b,two.a,two.p,Action.Secondary,850,460);assert.ok(two.b.enemies[0].hp<before);assert.equal(two.p.resource,two.p.maxResource);
+});
+test('telegraph grows then flashes twice with 200ms parry window and area shapes',()=>{
+ const a={shape:'cone',x:0,y:0,angle:0,range:100,width:1,start:0,growEnd:600,hitAt:600+295+PARRY_WINDOW,damage:10,healing:false,parryable:true};
+ assert.equal(telegraphStage(a,300).growth,.5);assert.ok(telegraphStage(a,620).flash);assert.ok(!telegraphStage(a,745).flash);
+ assert.ok(telegraphStage(a,800).flash);assert.ok(telegraphStage(a,920).parry);
+ assert.ok(areaContains(a,{x:85,y:0}));assert.ok(!areaContains(a,{x:-60,y:0}));
+ assert.ok(areaContains({...a,shape:'circle'},{x:-60,y:0}));assert.ok(!areaContains({...a,shape:'line',width:15},{x:80,y:30}));
+});
+function strike(parry,parryable=true){
+ const {b,p,a}=setup();const e=b.enemies[0];place(e,750,460);
+ for(const other of b.enemies.slice(1))other.hp=0;
+ e.attack={shape:'circle',x:700,y:460,angle:0,range:80,width:0,start:0,growEnd:100,hitAt:595,damage:30,healing:false,parryable};
+ tick(b,[a],parry?450:200);
+ act(b,a,p,Action.Ability1);const hp=p.hp;
+ tick(b,[a],parry?150:400);
+ return {b,p,a,e,hp};
+}
+test('well timed parry negates damage and staggers, early parry and unparryable attacks fail',()=>{
+ const good=strike(true);assert.equal(good.p.hp,good.hp);assert.ok(good.e.stunUntil>good.b.time);assert.ok(good.b.events.some(e=>e.kind==='parried'));
+ const early=strike(false);assert.ok(early.p.hp<early.hp);
+ const unblockable=strike(true,false);assert.ok(unblockable.p.hp<unblockable.hp);
+});
+test('dodge movement is predicted from same input, spends charge, recharges, avoids damage',()=>{
+ const {b,p,a}=setup();const before=a.position.x;
+ const f=frame(Action.Dodge,900,460,1,0);const old=a.position;a.position=stepPlayer(old,f,FIXED_DT);combatInput(b,a,p,f,old);
+ assert.equal(a.position.dodge.charges,0);assert.ok(a.position.x-before>9);assert.ok(p.dodgeUntil>b.time);
+ for(let i=0;i<10;i++)a.position=stepPlayer(a.position,frame(),FIXED_DT);
+ assert.ok(a.position.x-before>100);assert.ok(canOccupy(a.position.x,a.position.y));
+ const e=b.enemies[0];place(e,850,460);e.attack={shape:'circle',x:a.position.x,y:a.position.y,angle:0,range:100,width:0,start:0,growEnd:0,hitAt:100,damage:40,healing:false,parryable:true};
+ const hp=p.hp;tick(b,[a],110);assert.equal(p.hp,hp);
+ for(let i=0;i<310;i++)a.position=stepPlayer(a.position,frame(),FIXED_DT);assert.equal(a.position.dodge.charges,1);
+});
+test('resource restrictions, ranger reload locks weapon attacks and refills, potion heals percentage',()=>{
+ const {b,p,a}=setup(kit('bow','ranger'));p.resource=10;
+ act(b,a,p,Action.Ability2);assert.equal(p.ready[3],0);
+ act(b,a,p,Action.Reload);assert.ok(p.reloadUntil>b.time);
+ act(b,a,p,Action.Primary);assert.equal(b.projectiles.length,0);
+ for(const e of b.enemies)place(e,100,100);
+ tick(b,[a],2000);assert.equal(p.resource,100);
+ p.hp=50;act(b,a,p,Action.Potion);assert.equal(p.hp,95);assert.ok(p.potionAt>b.time);
+ act(b,a,p,0);act(b,a,p,Action.Potion);assert.equal(p.hp,95);
+});
+test('death disables movement, checkpoint recovery and boss spawns after pack',()=>{
+ const {b,p,a}=setup();p.hp=1;const e=b.enemies[0];place(e,740,460);e.attack={shape:'circle',x:700,y:460,angle:0,range:100,width:0,start:0,growEnd:0,hitAt:25,damage:100,healing:false,parryable:false};
+ tick(b,[a],25);assert.equal(p.hp,0);assert.equal(a.position.downed,true);assert.equal(stepPlayer(a.position,frame(0,900,460,1,0),FIXED_DT).x,a.position.x);
+ for(const x of b.enemies)x.hp=0;tick(b,[a],25);assert.ok(b.bossSpawned);const boss=b.enemies.at(-1);assert.equal(boss.kind,'boss');boss.hp=0;
+ tick(b,[a],5000);assert.equal(p.hp,p.maxHp);assert.equal(a.position.downed,false);assert.equal(b.complete,true);
+});
+test('navigation chooses valid waypoint around obstacle and party life scaling fixed on entry',()=>{
+ const start={x:600,y:192},end={x:810,y:192};assert.equal(segmentClear(start,end,17),false);
+ const w=nextWaypoint(start,end,17);assert.ok(canOccupy(w.x,w.y,17));assert.ok(segmentClear(start,w,17));assert.notDeepEqual(w,start);
+ assert.equal(newBattle(4).enemies[0].maxHp,Math.round(newBattle(1).enemies[0].maxHp*2.5));
+});
+test('ally revive requires continuous nearby interaction',()=>{
+ const {b,p,a}=setup();const q=addCombatant(b,'ally',DEFAULT_LOADOUT),other={id:'ally',position:combatPosition({x:730,y:460,angle:0},10)};
+ p.hp=0;p.deadAt=0;a.position.downed=true;q.interact=true;
+ for(const e of b.enemies)place(e,100,100);
+ for(let i=0;i<20;i++){act(b,other,q,Action.Interact);tick(b,[a,other],50);}assert.ok(p.revive>=1000);q.interact=false;tick(b,[a,other],50);assert.equal(p.revive,0);
+ for(let i=0;i<34;i++){act(b,other,q,Action.Interact);tick(b,[a,other],50);}assert.equal(a.position.downed,false);assert.ok(p.hp>0);
+});
+
+test('shielded elite resists damage unless staggered, vampiric caster heals on hit',()=>{
+ const {b,p,a}=setup();const brute=b.enemies.find(e=>e.kind==='brute');place(brute,760,460);const hp=brute.hp;
+ act(b,a,p,Action.Primary);assert.equal(hp-brute.hp,17);
+ brute.stunUntil=2000;tick(b,[a],500);const after=brute.hp;act(b,a,p,Action.Primary);assert.equal(after-brute.hp,23);
+ const caster=b.enemies.find(e=>e.kind==='caster');place(caster,800,460);caster.hp=10;
+ caster.attack={shape:'circle',x:700,y:460,angle:0,range:90,width:0,start:0,growEnd:0,hitAt:b.time+25,damage:20,healing:false,parryable:false};
+ tick(b,[a],25);assert.ok(caster.hp>10);
+});

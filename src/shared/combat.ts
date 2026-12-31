@@ -1,0 +1,250 @@
+import { ARENA } from './arena.ts';
+import { canOccupy, combatPosition, createPlayer } from './simulation.ts';
+import type { PlayerState } from './simulation.ts';
+import { Action } from './protocol.ts';
+import type { InputFrame } from './protocol.ts';
+import { abilities, abilityCooldown, statDamage, maxHealth, maxResource, POTION_COOLDOWN, POTION_FRACTION, PARRY_WINDOW, DODGE_TICKS, SLOT_ACTIONS } from './combat-data.ts';
+import type { Loadout, Ability, Damage } from './combat-data.ts';
+export type EnemyKind='grunt'|'shooter'|'brute'|'caster'|'support'|'boss';
+export type Shape='cone'|'circle'|'line';
+export interface Area {shape:Shape;x:number;y:number;angle:number;range:number;width:number}
+export interface Telegraph extends Area {start:number;growEnd:number;hitAt:number;damage:number;healing:boolean;parryable:boolean;status?:'poison'}
+export interface Enemy {id:string;kind:EnemyKind;modifier?:'shielded'|'vampiric';x:number;y:number;hp:number;maxHp:number;radius:number;angle:number;nextAt:number;stunUntil:number;slowUntil:number;poisonUntil:number;poisonNext:number;attack:Telegraph|null;waypoint?:{x:number;y:number};pathAt:number;turn:number}
+export interface Combatant {id:string;loadout:Loadout;hp:number;maxHp:number;resource:number;maxResource:number;ready:number[];parryUntil:number;guardUntil:number;dodgeUntil:number;potionAt:number;reloadUntil:number;lastCombat:number;poisonUntil:number;poisonNext:number;deadAt:number|null;interact:boolean;interactAt:number;revive:number;actions:number}
+export interface Projectile {id:number;x:number;y:number;angle:number;speed:number;remaining:number;damage:number;element:Damage;owner:string;radius:number;slow:boolean;poison:boolean}
+export type EffectKind='swing'|'shot'|'burst'|'line'|'guard'|'parry'|'parried'|'dodge'|'hit'|'heal'|'enemyHit'|'death'|'evade'|'reload'|'revive';
+export interface CombatEvent {id:number;t:number;kind:EffectKind;x:number;y:number;angle?:number;range?:number;width?:number;shape?:Shape;element?:Damage;actor?:string;target?:string;amount?:number;slot?:number;sequence?:number}
+export interface Battle {time:number;enemies:Enemy[];players:Record<string,Combatant>;projectiles:Projectile[];events:CombatEvent[];nextId:number;bossSpawned:boolean;complete:boolean;scale:number;seed:number}
+export interface Actor {id:string;position:PlayerState}
+export interface CombatView {type:'combat';room:string;time:number;enemies:Enemy[];players:Combatant[];projectiles:Projectile[];events:CombatEvent[];bossSpawned:boolean;complete:boolean}
+const ENEMIES:Record<EnemyKind,{hp:number;radius:number;speed:number;range:number;damage:number;wait:number}>={
+ grunt:{hp:65,radius:17,speed:103,range:68,damage:15,wait:1100},
+ shooter:{hp:60,radius:16,speed:78,range:260,damage:13,wait:1600},
+ brute:{hp:120,radius:25,speed:65,range:105,damage:27,wait:1800},
+ caster:{hp:68,radius:19,speed:75,range:285,damage:13,wait:1900},
+ support:{hp:76,radius:17,speed:72,range:180,damage:15,wait:3000},
+ boss:{hp:340,radius:32,speed:78,range:150,damage:29,wait:1100}
+};
+function enemy(id:string,kind:EnemyKind,x:number,y:number,scale:number,time=0):Enemy{
+ const s=ENEMIES[kind];const maxHp=Math.round(s.hp*scale);
+ return {id,kind,...(kind==='brute'?{modifier:'shielded' as const}:kind==='caster'?{modifier:'vampiric' as const}:{}),x,y,hp:maxHp,maxHp,radius:s.radius,angle:0,nextAt:time+650,stunUntil:0,slowUntil:0,poisonUntil:0,poisonNext:0,attack:null,pathAt:0,turn:0};
+}
+export function newBattle(partySize=1):Battle{
+ const scale=1+.5*(Math.min(4,Math.max(1,partySize))-1);
+ return {time:0,enemies:[enemy('grunt-1','grunt',530,360,scale),enemy('grunt-2','grunt',870,560,scale),enemy('shooter','shooter',980,365,scale),enemy('brute','brute',520,565,scale),enemy('caster','caster',1010,560,scale),enemy('support','support',920,475,scale)],players:{},projectiles:[],events:[],nextId:1,bossSpawned:false,complete:false,scale,seed:1337};
+}
+export function makeCombatant(id:string,loadout:Loadout):Combatant{
+ const hp=maxHealth(loadout.stats),max=maxResource(loadout);
+ return {id,loadout,hp,maxHp:hp,resource:loadout.kit==='warrior'?0:max,maxResource:max,ready:[0,0,0,0,0,0],parryUntil:0,guardUntil:0,dodgeUntil:0,potionAt:0,reloadUntil:0,lastCombat:0,poisonUntil:0,poisonNext:0,deadAt:null,interact:false,interactAt:0,revive:0,actions:0};
+}
+export function addCombatant(b:Battle,id:string,loadout:Loadout){return b.players[id]??(b.players[id]=makeCombatant(id,loadout));}
+function emit(b:Battle,e:Omit<CombatEvent,'id'|'t'>){b.events.push({...e,id:b.nextId++,t:b.time});if(b.events.length>100)b.events.shift();}
+const distance=(a:{x:number;y:number},b:{x:number;y:number})=>Math.hypot(a.x-b.x,a.y-b.y);
+const diffAngle=(a:number,b:number)=>Math.atan2(Math.sin(a-b),Math.cos(a-b));
+export function areaContains(a:Area,p:{x:number;y:number},radius=0){
+ const dx=p.x-a.x,dy=p.y-a.y,d=Math.hypot(dx,dy);
+ if(a.shape==='circle')return d<=a.range+radius;
+ if(a.shape==='cone')return d<=a.range+radius&&(d<=radius||Math.abs(diffAngle(Math.atan2(dy,dx),a.angle))<=a.width+Math.asin(Math.min(1,radius/d)));
+ const along=dx*Math.cos(a.angle)+dy*Math.sin(a.angle),cross=-dx*Math.sin(a.angle)+dy*Math.cos(a.angle);
+ return along>=-radius&&along<=a.range+radius&&Math.abs(cross)<=a.width+radius;
+}
+export function segmentClear(a:{x:number;y:number},b:{x:number;y:number},radius=2){
+ const n=Math.max(1,Math.ceil(distance(a,b)/10));for(let i=1;i<=n;i++)if(!canOccupy(a.x+(b.x-a.x)*i/n,a.y+(b.y-a.y)*i/n,radius))return false;return true;
+}
+// Static grid route fallback; recomputed only when a direct path is blocked.
+export function nextWaypoint(from:{x:number;y:number},to:{x:number;y:number},radius:number){
+ const size=44,cols=Math.floor(ARENA.width/size),rows=Math.floor(ARENA.height/size);
+ const pos=(i:number)=>({x:(i%cols+.5)*size,y:(Math.floor(i/cols)+.5)*size});
+ const nearest=(p:{x:number;y:number})=>{
+  let best=-1,dist=Infinity;const cx=Math.floor(p.x/size),cy=Math.floor(p.y/size);
+  for(let y=Math.max(0,cy-2);y<=Math.min(rows-1,cy+2);y++)for(let x=Math.max(0,cx-2);x<=Math.min(cols-1,cx+2);x++){
+   const i=y*cols+x,t=pos(i),d=distance(p,t);
+   if(d<dist&&canOccupy(t.x,t.y,radius)&&segmentClear(p,t,radius)){best=i;dist=d;}
+  }return best;
+ };
+ const start=nearest(from),target=nearest(to);if(start<0||target<0)return from;
+ if(start===target)return pos(start);
+ const queue=[start],seen=new Map<number,number>([[start,-1]]);
+ for(let h=0;h<queue.length;h++){
+  const i=queue[h];if(i===target)break;
+  const x=i%cols,y=Math.floor(i/cols);
+  for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){
+   const nx=x+dx,ny=y+dy;if(nx<0||ny<0||nx>=cols||ny>=rows)continue;
+   const j=ny*cols+nx,p=pos(j);if(seen.has(j)||!canOccupy(p.x,p.y,radius)||!segmentClear(pos(i),p,radius))continue;
+   seen.set(j,i);queue.push(j);
+  }
+ }
+ if(!seen.has(target))return from;
+ let step=target;while(seen.get(step)!==start)step=seen.get(step)!;
+ return distance(from,pos(start))>8?pos(start):pos(step);
+}
+function moveEnemy(b:Battle,e:Enemy,target:{x:number;y:number},dt:number,retreat=false){
+ let goal=target;
+ if(!retreat&&!segmentClear(e,target,e.radius)){
+  if(b.time>=e.pathAt||!e.waypoint||distance(e,e.waypoint)<8){e.waypoint=nextWaypoint(e,target,e.radius);e.pathAt=b.time+420;}
+  goal=e.waypoint??e;
+ }
+ const a=Math.atan2(goal.y-e.y,goal.x-e.x)+(retreat?Math.PI:0),speed=ENEMIES[e.kind].speed*(e.slowUntil>b.time?.47:1),step=Math.min(speed*dt/1000,retreat?Infinity:distance(e,goal));
+ for(const off of [0,.6,-.6,1.2,-1.2,1.8,-1.8]){
+  const x=e.x+Math.cos(a+off)*step,y=e.y+Math.sin(a+off)*step;
+  if(canOccupy(x,y,e.radius)&&!b.enemies.some(o=>o!==e&&o.hp>0&&Math.hypot(x-o.x,y-o.y)<(o.radius+e.radius)*.70)){e.x=x;e.y=y;return;}
+ }
+}
+function hurtEnemy(b:Battle,e:Enemy,n:number,owner:string,element:Damage,slow=false,poison=false){
+ if(e.hp<=0)return;
+ const damage=Math.min(e.hp,Math.max(1,Math.round(n*(e.modifier==='shielded'&&e.stunUntil<=b.time?.75:1))));e.hp-=damage;
+ if(slow)e.slowUntil=b.time+2300;
+ if(poison){e.poisonUntil=b.time+2700;e.poisonNext=b.time+600;}
+ emit(b,{kind:'hit',x:e.x,y:e.y,amount:damage,target:e.id,actor:owner,element});
+ const p=b.players[owner];if(p){p.lastCombat=b.time;if(p.loadout.kit==='warrior')p.resource=Math.min(p.maxResource,p.resource+7);}
+ if(e.hp===0){e.attack=null;emit(b,{kind:'death',x:e.x,y:e.y,target:e.id});}
+}
+function random(b:Battle){b.seed=(Math.imul(b.seed,1664525)+1013904223)>>>0;return b.seed/4294967296;}
+function healPlayer(b:Battle,a:Actor,p:Combatant,amount:number){
+ const n=Math.min(p.maxHp-p.hp,Math.round(amount));if(n<=0)return;p.hp+=n;emit(b,{kind:'heal',x:a.position.x,y:a.position.y,amount:n,target:a.id});
+}
+function hurtPlayer(b:Battle,a:Actor,p:Combatant,n:number,attacker?:Enemy,parryable=false,status?:'poison'){
+ if(p.hp<=0)return;
+ const loc={x:a.position.x,y:a.position.y};
+ if(p.dodgeUntil>b.time){emit(b,{kind:'evade',...loc,target:a.id});return;}
+ if(parryable&&p.parryUntil>=b.time&&p.parryUntil>0){
+  p.parryUntil=0;if(attacker){attacker.stunUntil=b.time+950;attacker.attack=null;}
+  emit(b,{kind:'parried',...loc,actor:a.id,target:attacker?.id});return;
+ }
+ if(attacker&&random(b)<Math.min(.18,p.loadout.stats.dex*.003)){emit(b,{kind:'evade',...loc,target:a.id});return;}
+ const damage=Math.min(p.hp,Math.max(1,Math.round(n*(p.guardUntil>b.time?.5:1))));
+ p.hp-=damage;if(attacker?.modifier==='vampiric'){const amount=Math.min(attacker.maxHp-attacker.hp,Math.ceil(damage*.40));if(amount>0){attacker.hp+=amount;emit(b,{kind:'heal',x:attacker.x,y:attacker.y,amount,target:attacker.id});}}p.lastCombat=b.time;p.revive=0;if(p.interact)for(const other of Object.values(b.players))if(other.hp<=0)other.revive=0;p.interact=false;
+ if(p.loadout.kit==='warrior')p.resource=Math.min(p.maxResource,p.resource+10);
+ if(status){p.poisonUntil=b.time+3000;p.poisonNext=b.time+600;}
+ emit(b,{kind:'hit',...loc,amount:damage,target:a.id,element:status?'poison':'physical'});
+ if(p.hp===0){p.deadAt=b.time;p.revive=0;a.position.downed=true;if(a.position.dodge)a.position.dodge.ticks=0;emit(b,{kind:'death',...loc,target:a.id});}
+}
+export function telegraphStage(a:Telegraph,time:number):{growth:number;flash:boolean;parry:boolean}{
+ if(time<a.growEnd)return {growth:Math.max(0,Math.min(1,(time-a.start)/(a.growEnd-a.start))),flash:false,parry:false};
+ const t=time-a.growEnd;
+ return {growth:1,flash:(t>=0&&t<105)||(t>=190&&t<295),parry:t>=295&&time<a.hitAt};
+}
+function windup(b:Battle,e:Enemy,target:Actor|null,ally?:Enemy):Telegraph{
+ const s=ENEMIES[e.kind];let shape:Shape='cone',x=e.x,y=e.y,range=s.range+15,width=1,angle=e.angle,healing=false,parryable=true,status:Telegraph['status'];
+ if(target){angle=Math.atan2(target.position.y-e.y,target.position.x-e.x);}
+ switch(e.kind){
+  case 'shooter':shape='line';range=310;width=15;parryable=false;break;
+  case 'brute':shape='circle';range=117;width=0;break;
+  case 'caster':shape='circle';x=target!.position.x;y=target!.position.y;range=76;width=0;parryable=false;status='poison';break;
+  case 'support':shape='circle';x=ally?.x??e.x;y=ally?.y??e.y;range=94;width=0;healing=true;parryable=false;break;
+  case 'boss':e.turn++;if(e.turn%3===1){shape='circle';range=160;width=0;}else if(e.turn%3===2){shape='cone';range=190;width=1.05;}else{shape='line';range=340;width=31;parryable=false;}break;
+ }
+ const growEnd=b.time+(e.kind==='boss'?800:e.kind==='brute'?680:550);
+ return {shape,x,y,angle,range,width,start:b.time,growEnd,hitAt:growEnd+295+PARRY_WINDOW,damage:s.damage,healing,parryable,status};
+}
+function triggerEnemy(b:Battle,e:Enemy,a:Telegraph,actors:Actor[]){
+ emit(b,{kind:'enemyHit',x:a.x,y:a.y,angle:a.angle,range:a.range,width:a.width,shape:a.shape,element:a.healing?'frost':a.status?'poison':'fire'});
+ if(a.healing){for(const ally of b.enemies)if(ally.hp>0&&areaContains(a,ally,ally.radius)){const n=Math.min(ally.maxHp-ally.hp,Math.round(19*b.scale));if(n>0){ally.hp+=n;emit(b,{kind:'heal',x:ally.x,y:ally.y,amount:n,target:ally.id});}}}
+ else for(const actor of actors){const p=b.players[actor.id];if(p&&areaContains(a,actor.position,ARENA.radius)&&(a.shape==='circle'||segmentClear(e,actor.position)))hurtPlayer(b,actor,p,a.damage,e,a.parryable,a.status);}
+}
+function restore(b:Battle,a:Actor,p:Combatant,checkpoint:boolean){
+ p.hp=Math.round(p.maxHp*(checkpoint?1:.55));p.deadAt=null;p.poisonUntil=0;p.revive=0;p.interact=false;
+ const next=combatPosition(checkpoint?createPlayer():a.position,p.loadout.stats.dex);Object.assign(a.position,next);
+ emit(b,{kind:'revive',x:a.position.x,y:a.position.y,target:a.id});
+}
+function updateRoom(b:Battle,actors:Actor[],dt:number){
+ b.time+=dt;
+ const alive=actors.filter(a=>b.players[a.id]?.hp>0);
+ for(const a of actors){
+  const p=b.players[a.id];if(!p)continue;
+  if(p.hp<=0){
+   const helper=alive.some(other=>other.id!==a.id&&b.players[other.id].interact&&b.time-b.players[other.id].interactAt<=180&&distance(other.position,a.position)<=72);
+   p.revive=helper?p.revive+dt:0;
+   if(p.revive>=1700)restore(b,a,p,false);
+   else if(p.deadAt!==null&&b.time-p.deadAt>=5000)restore(b,a,p,true);
+   continue;
+  }
+  if(p.poisonUntil>b.time&&p.poisonNext<=b.time){p.poisonNext=b.time+600;hurtPlayer(b,a,p,3);}
+  const out=b.time-p.lastCombat>=5000&&!b.enemies.some(e=>e.hp>0&&distance(e,a.position)<235&&!b.complete);
+  if(p.loadout.kit==='warrior'){if(out)p.resource=Math.max(0,p.resource-dt*.012);}
+  else if(p.loadout.kit==='ranger'){if(p.reloadUntil&&b.time>=p.reloadUntil){p.resource=p.maxResource;p.reloadUntil=0;}if(out&&!p.reloadUntil)p.resource=p.maxResource;}
+  else p.resource=Math.min(p.maxResource,p.resource+dt*.009);
+ }
+ for(const e of b.enemies){
+  if(e.hp<=0)continue;
+  if(e.poisonUntil>b.time&&e.poisonNext<=b.time){e.poisonNext=b.time+600;hurtEnemy(b,e,5,'','poison');if(e.hp<=0)continue;}
+  if(e.stunUntil>b.time){e.attack=null;continue;}
+  if(e.attack){
+   if(b.time>=e.attack.hitAt){const a=e.attack;e.attack=null;e.nextAt=b.time+ENEMIES[e.kind].wait;triggerEnemy(b,e,a,actors);}
+   continue;
+  }
+  const targets=alive.filter(a=>b.players[a.id].hp>0).sort((x,y)=>distance(e,x.position)-distance(e,y.position));
+  const target=targets[0];if(!target)continue;
+  const d=distance(e,target.position),s=ENEMIES[e.kind];e.angle=Math.atan2(target.position.y-e.y,target.position.x-e.x);
+  if(e.kind==='support'){
+   const ally=b.enemies.filter(o=>o.hp>0&&o.hp<o.maxHp&&o!==e).sort((x,y)=>distance(e,x)-distance(e,y))[0];
+   if(ally&&distance(e,ally)<s.range&&b.time>=e.nextAt){e.attack=windup(b,e,null,ally);continue;}
+   if(ally&&distance(e,ally)>=s.range){moveEnemy(b,e,ally,dt);continue;}
+   if(!ally&&d<=78&&b.time>=e.nextAt){e.attack=windup(b,e,target);e.attack.healing=false;e.attack.shape='cone';e.attack.range=85;e.attack.parryable=true;}
+   else if(!ally&&d>72)moveEnemy(b,e,target.position,dt);else if(ally&&d<115)moveEnemy(b,e,target.position,dt,true);
+   continue;
+  }
+  if(d<=s.range&&b.time>=e.nextAt&&(e.kind==='caster'||segmentClear(e,target.position))){e.attack=windup(b,e,target);continue;}
+  if((e.kind==='shooter'||e.kind==='caster')&&d<135)moveEnemy(b,e,target.position,dt,true);
+  else if(d>s.range*.85)moveEnemy(b,e,target.position,dt);
+ }
+ for(const p of b.projectiles){
+  let remaining=Math.min(p.remaining,p.speed*dt/1000);
+  while(remaining>0&&p.remaining>0){
+   const step=Math.min(8,remaining);remaining-=step;p.remaining-=step;
+   p.x+=Math.cos(p.angle)*step;p.y+=Math.sin(p.angle)*step;
+   if(!canOccupy(p.x,p.y,p.radius)){p.remaining=0;break;}
+   const target=b.enemies.find(e=>e.hp>0&&distance(e,p)<=e.radius+p.radius);
+   if(target){hurtEnemy(b,target,p.damage,p.owner,p.element,p.slow,p.poison);p.remaining=0;break;}
+  }
+ }
+ b.projectiles=b.projectiles.filter(p=>p.remaining>0);
+ if(!b.enemies.some(e=>e.hp>0)){
+  if(!b.bossSpawned){b.bossSpawned=true;b.enemies.push(enemy('boss','boss',980,460,b.scale,b.time+800));}
+  else b.complete=true;
+ }
+ b.events=b.events.filter(e=>b.time-e.t<1100);
+}
+export function advanceBattle(b:Battle,actors:Actor[],elapsedMs:number){
+ let time=Math.min(200,Math.max(0,elapsedMs));
+ while(time>0){const dt=Math.min(time,25);time-=dt;updateRoom(b,actors,dt);}
+}
+function attack(b:Battle,actor:Actor,p:Combatant,a:Ability,slot:number,frame:InputFrame){
+ if(p.ready[slot]>b.time||p.resource<a.cost||p.reloadUntil>b.time)return false;
+ p.ready[slot]=b.time+abilityCooldown(p.loadout,a,slot);p.resource-=a.cost;p.interact=false;
+ if(slot<2&&p.loadout.kit==='warrior')p.resource=Math.min(p.maxResource,p.resource+3);
+ if(a.refill)p.resource=Math.min(p.maxResource,p.resource+a.refill);
+ const {x,y,angle}=actor.position,damage=statDamage(a.base,a.grade,p.loadout.stats[a.stat]);
+ const event={actor:actor.id,x,y,angle,range:a.range,width:a.halfAngle??a.radius??0,element:a.element,slot,sequence:frame.sequence};
+ if(a.kind==='parry'){p.parryUntil=b.time+PARRY_WINDOW;emit(b,{...event,kind:'parry'});return true;}
+ if(a.kind==='guard'){p.guardUntil=b.time+3000;emit(b,{...event,kind:'guard'});return true;}
+ p.lastCombat=b.time;
+ if(a.kind==='shot'||a.kind==='reloadShot'){
+  const count=a.count??1;
+  for(let i=0;i<count;i++)if(b.projectiles.length<100){
+   const dir=angle+(i-(count-1)/2)*.22;
+   b.projectiles.push({id:b.nextId++,x:x+Math.cos(dir)*21,y:y+Math.sin(dir)*21,angle:dir,speed:a.speed??600,remaining:a.range,damage,element:a.element,owner:actor.id,radius:a.element==='physical'?4:8,slow:!!a.slow,poison:!!a.poison});
+  }
+  emit(b,{...event,kind:'shot'});return true;
+ }
+ let area:Area={shape:a.kind==='sweep'?'cone':a.kind==='line'?'line':'circle',x,y,angle,range:a.range,width:a.halfAngle??a.radius??0};
+ if(a.kind==='burst'){const d=Math.min(a.range,Math.hypot(frame.aimX-x,frame.aimY-y));area={...area,x:x+Math.cos(angle)*d,y:y+Math.sin(angle)*d,range:a.radius??65};}
+ emit(b,{...event,...area,kind:a.kind==='sweep'?'swing':a.kind==='line'?'line':'burst'});
+ for(const e of b.enemies)if(e.hp>0&&areaContains(area,e,e.radius)&&(a.kind==='burst'||segmentClear(actor.position,e)))hurtEnemy(b,e,damage,actor.id,a.element,!!a.slow,!!a.poison);
+ return true;
+}
+/** Only called after the movement tick passes the server's real-time allowance. */
+export function combatInput(b:Battle,actor:Actor,p:Combatant,frame:InputFrame,previous:PlayerState){
+ if(p.hp<=0){p.actions=frame.actions;return;}
+ if(actor.position.dodge?.ticks===DODGE_TICKS-1&&previous.dodge?.ticks===0){
+  p.dodgeUntil=b.time+185;emit(b,{kind:'dodge',x:actor.position.x,y:actor.position.y,angle:Math.atan2(actor.position.dodge.dy,actor.position.dodge.dx),actor:actor.id});
+ }
+ const pressed=frame.actions&~p.actions;p.actions=frame.actions;p.interact=!!(frame.actions&Action.Interact)&&!(frame.moveX||frame.moveY);if(p.interact)p.interactAt=b.time;
+ if((pressed&Action.Potion)&&p.potionAt<=b.time&&p.hp<p.maxHp){p.potionAt=b.time+POTION_COOLDOWN;healPlayer(b,actor,p,p.maxHp*POTION_FRACTION);}
+ if((pressed&Action.Reload)&&p.loadout.kit==='ranger'&&!p.reloadUntil&&p.resource<p.maxResource){p.reloadUntil=b.time+2000;emit(b,{kind:'reload',x:actor.position.x,y:actor.position.y,actor:actor.id});}
+ const slots=abilities(p.loadout);
+ for(const i of [1,2,3,4,5,0])if((i===0?frame.actions:pressed)&SLOT_ACTIONS[i]){if(attack(b,actor,p,slots[i],i,frame))break;}
+}
+export function combatView(b:Battle,room:string,ids:Set<string>):CombatView{
+ return {type:'combat',room,time:b.time,enemies:b.enemies.filter(e=>e.hp>0),players:Object.values(b.players).filter(p=>ids.has(p.id)),projectiles:b.projectiles,events:b.events,bossSpawned:b.bossSpawned,complete:b.complete};
+}

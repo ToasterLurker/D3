@@ -20,11 +20,11 @@ async function player(s){
    const r=await request(base+'/api/socket',{headers:{Upgrade:'websocket',Origin:base,Cookie:s.cookie}});
    assert.equal(r.status,101);ws=r.webSocket;
  }else ws=new WebSocket(base.replace(/^http/,'ws')+'/api/socket',{headers:{Origin:base,Cookie:s.cookie}});
- let world=null,positions=[],notice='';
- const onMessage=raw=>{const m=JSON.parse(raw.toString());if(m.type==='world')world=m;else if(m.type==='position')positions.push(m);else notice=m.text;};
+ let world=null,positions=[],notice='',combat=null;
+ const onMessage=raw=>{const m=JSON.parse(raw.toString());if(m.type==='world')world=m;else if(m.type==='position')positions.push(m);else if(m.type==='combat')combat=m;else notice=m.text;};
  if(emulator){ws.addEventListener('message',e=>onMessage(e.data));ws.accept();}
  else{ws.on('message',onMessage);await new Promise((resolve,reject)=>{ws.once('open',resolve);ws.once('error',reject);});}
- return {ws,id:s.profile.id,get world(){return world;},get positions(){return positions;},get notice(){return notice;},send(type,data={}){ws.send(JSON.stringify({type,...data}));}};
+ return {ws,id:s.profile.id,get world(){return world;},get positions(){return positions;},get combat(){return combat;},get notice(){return notice;},send(type,data={}){ws.send(JSON.stringify({type,...data}));}};
 }
 async function until(fn,label){for(let i=0;i<100;i++){const v=fn();if(v)return v;await sleep(50);}throw Error('Timed out: '+label);}
 const clients=[];
@@ -34,6 +34,8 @@ try{
  const bad=await request(base+'/api/session',{method:'POST',headers:{Origin:'https://wrong.example'}});assert.equal(bad.status,403);
  const A=await player(a),B=await player(b),C=await player(c);clients.push(A,B,C);
  await until(()=>A.world?.players.length===3,'shared hub');
+ A.send('loadout',{loadout:{weapon:'staff',kit:'elemental',stats:{str:10,dex:10,int:25}}});
+ await until(()=>A.world.loadout?.weapon==='staff','save sandbox loadout');await sleep(150);
  A.send('invite',{id:B.id});await until(()=>B.world?.invites.length,'invite');
  B.send('accept',{party:B.world.invites[0].party});await until(()=>A.world.party?.members.length===2,'accept');
  await sleep(150);B.send('open');await until(()=>A.world?.party?.ready?.[A.id]==='pending','non-leader opens');
@@ -61,11 +63,22 @@ try{
  await until(()=>A.positions.some(x=>x.player.id===B.id&&x.player.x>700),'legacy-client movement');
  assert.ok(!B.positions.some(x=>x.player.id===A.id&&x.sequence===5));
  assert.equal(C.positions.length,0);
+ // Cast on a known enemy. Both players see the same server-authoritative hit.
+ const target=A.combat.enemies.find(e=>e.id==='grunt-1');
+ const hp=target.hp;
+ await sleep(150);A.send('inputBatch',{room,frames:[{...frame,sequence:6,moveX:0,aimX:target.x,aimY:target.y,actions:2}]});
+ await until(()=>A.combat?.events.some(e=>e.kind==='hit'&&e.actor===A.id),'combat hit');
+ await until(()=>B.combat?.events.some(e=>e.kind==='hit'&&e.actor===A.id),'party damage synchronization');
+ assert.ok(A.combat.enemies.find(e=>e.id===target.id)?.hp<hp);
+ assert.equal(A.combat.enemies.find(e=>e.id===target.id)?.hp,B.combat.enemies.find(e=>e.id===target.id)?.hp);
+ assert.equal(C.combat,null);
  A.ws.close();await until(()=>B.world?.party?.people.some(x=>x.id===A.id&&!x.online),'disconnect');
  const A2=await player(a);clients.push(A2);await until(()=>A2.world?.room===room,'rejoin instance');
+ await until(()=>A2.combat?.players.length===2,'combat reconnect');
+ assert.ok(A2.combat.enemies.find(e=>e.id==='grunt-1')?.hp<hp);
  await sleep(150);A2.send('return');await until(()=>A2.world?.room==='hub','return');
  await sleep(150);A2.send('enter');await until(()=>A2.world?.room===room,'reenter');
  await sleep(150);A2.send('close');await until(()=>B.world?.party?.closeVotes?.includes(A.id),'close vote');
  B.send('close');await until(()=>A2.world?.room==='hub'&&B.world?.room==='hub'&&!B.world.party.active,'close consensus');
- console.log('PASS: guest persistence, origin check, shared hub, direct invites, non-leader ready check, isolation, immediate movement reversal/stop, legacy compatibility, reconnect, late entry, and close vote.');
+ console.log('PASS: guest persistence, origin check, shared hub, direct invites, non-leader ready check, isolation, immediate movement reversal/stop, shared combat damage, isolated encounters, legacy compatibility, reconnect, late entry, and close vote.');
 }finally{for(const p of clients){try{p.ws.close();}catch{}}if(emulator)await emulator.dispose();}
