@@ -1,3 +1,5 @@
+import { DEFAULT_RIFT_OPTIONS } from './rift-run.ts';
+import type { RiftOptions, RiftUnlocks } from './rift-run.ts';
 import { ARENA } from './arena.ts';
 import type { ArenaGeometry } from './arena.ts';
 import type { RiftDescriptor } from './rift.ts';
@@ -9,11 +11,11 @@ import type { InputFrame } from './protocol.ts';
 export const PALETTE = ['#63bda6','#e6b86d','#87a8ed','#c998e9','#ec8790','#92cb74'];
 export interface Profile { id:string; name:string; color:string }
 export interface Presence extends Profile, PlayerState {}
-export interface Party { id:string; members:string[]; active:string|null; ready:Record<string,'pending'|'yes'|'later'>|null; closeVotes:string[]|null }
+export interface Party { riftOptions?:RiftOptions; id:string; members:string[]; active:string|null; ready:Record<string,'pending'|'yes'|'later'>|null; closeVotes:string[]|null }
 export interface Invite { from:string; to:string; party:string; expires:number }
 export interface PartyData { parties:Party[]; invites:Invite[] }
 export interface PartyView extends Party { people:(Profile & {online:boolean; room:string})[] }
-export interface WorldView { type:'world'; rift?:RiftDescriptor; loadout?:Loadout; self:Profile; room:string; players:Presence[]; hub:Profile[]; party:PartyView|null; invites:{party:string; from:Profile}[] }
+export interface WorldView { type:'world'; unlocks?:RiftUnlocks; rift?:RiftDescriptor; loadout?:Loadout; self:Profile; room:string; players:Presence[]; hub:Profile[]; party:PartyView|null; invites:{party:string; from:Profile}[] }
 export type ServerMessage = WorldView | CombatView | {type:'position'; player:Presence; sequence:number; room?:string} | {type:'notice';text:string};
 export const HUB='hub';
 export function moveAuthoritative(state:PlayerState,input:InputFrame,elapsedMs:number,arena:ArenaGeometry=ARENA) {
@@ -55,11 +57,11 @@ export class PartyBook {
     this.data.invites=this.data.invites.filter(i=>i.from!==id&&i.to!==id);
     if(!p.members.length){this.data.parties=this.data.parties.filter(x=>x!==p);this.data.invites=this.data.invites.filter(i=>i.party!==p.id);}
   }
-  open(id:string,online:Set<string>){
+  open(id:string,online:Set<string>,options:RiftOptions=DEFAULT_RIFT_OPTIONS){
     let p=this.party(id);
     if(!p){p={id:crypto.randomUUID(),members:[id],active:null,ready:null,closeVotes:null};this.data.parties.push(p);}
     if(p.active||p.ready)throw Error('Your party already has an instance or ready check.');
-    p.ready=Object.fromEntries(p.members.map(m=>[m,m===id?'yes':online.has(m)?'pending':'later']));
+    p.riftOptions={...options};p.ready=Object.fromEntries(p.members.map(m=>[m,m===id?'yes':online.has(m)?'pending':'later']));
   }
   respond(id:string,yes:boolean){const p=this.require(id);if(!p.ready)throw Error('No ready check.');p.ready[id]=yes?'yes':'later';}
   cancel(id:string){const p=this.require(id);p.ready=null;}

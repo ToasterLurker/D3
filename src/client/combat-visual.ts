@@ -1,4 +1,5 @@
-import { riftGeometry } from '../shared/rift.ts';
+import { RIFT_BALANCE } from '../shared/rift-run.ts';
+import { riftGeometry, environmentName } from '../shared/rift.ts';
 import Phaser from 'phaser';
 import { Action } from '../shared/protocol.ts';
 import type { InputFrame } from '../shared/protocol.ts';
@@ -31,7 +32,7 @@ function dashed(g:Phaser.GameObjects.Graphics,ps:Point[]){
  }
 }
 function polygon(x:number,y:number,r:number,n:number,angle=0){return Array.from({length:n},(_,i)=>({x:x+Math.cos(angle+i*Math.PI*2/n)*r,y:y+Math.sin(angle+i*Math.PI*2/n)*r}));}
-function enemyLabel(e:Enemy){if(e.parentId)return e.kind==='support'?'Mending minion':'Summoned Swarmer';return (e.inner==='archer'?'Ranged '+enemyName[e.kind]:e.inner==='swarmer'?'Swarming '+enemyName[e.kind]:e.inner==='soldier'?'Slashing '+enemyName[e.kind]:e.inner==='brute'?'Slamming '+enemyName[e.kind]:enemyName[e.kind])+(e.element&&e.element!=='physical'?' · '+e.element:'')+(e.tier&&e.tier>1?' · T'+e.tier:'')+(e.modifier?' · '+e.modifier[0].toUpperCase()+e.modifier.slice(1):e.elite?' · Elite':'')+((e.frenzy??0)>0?' ×'+e.frenzy:'');}
+function enemyLabel(e:Enemy){if(e.kind==='boss'&&e.bossStyle==='sentinel')return 'Ruin Sentinel';if(e.parentId)return e.kind==='support'?'Mending minion':'Summoned Swarmer';return (e.inner==='archer'?'Ranged '+enemyName[e.kind]:e.inner==='swarmer'?'Swarming '+enemyName[e.kind]:e.inner==='soldier'?'Slashing '+enemyName[e.kind]:e.inner==='brute'?'Slamming '+enemyName[e.kind]:enemyName[e.kind])+(e.element&&e.element!=='physical'?' · '+e.element:'')+(e.tier&&e.tier>1?' · T'+e.tier:'')+(e.modifier?' · '+e.modifier[0].toUpperCase()+e.modifier.slice(1):e.elite?' · Elite':'')+((e.frenzy??0)>0?' ×'+e.frenzy:'');}
 function enemyShape(g:Phaser.GameObjects.Graphics,kind:Enemy['kind'],x:number,y:number,r:number,angle:number,fill:number|null,stroke:number,width=2,alpha=1){
  const n=kind==='swarmer'?0:kind==='archer'||kind==='grunt'?3:kind==='soldier'||kind==='shooter'||kind==='support'?4:kind==='brute'?5:kind==='caster'?6:8;
  if(n===0){if(fill!==null)g.fillStyle(fill,1).fillCircle(x,y,r);g.lineStyle(width,stroke,alpha).strokeCircle(x,y,r);}
@@ -64,7 +65,7 @@ export class CombatVisual{
   this.view=null;this.seen=0;this.fx=[];this.poses.clear();this.parries.clear();this.predictedReady=[0,0,0,0,0,0];this.predictedActions=0;this.predictedKeys.clear();
   for(const e of this.enemies.values())e.label.destroy();this.enemies.clear();
   for(const f of this.floaters)f.obj.destroy();this.floaters=[];
-  this.telegraphs.clear();this.art.clear();this.effects.clear();hud('combat-hud').hidden=true;hud('combat-objective').hidden=true;
+  this.telegraphs.clear();this.art.clear();this.effects.clear();hud('combat-hud').hidden=true;hud('combat-objective').hidden=true;hud('rift-portal').hidden=true;
  }
  get player(){return this.view?.players.find(p=>p.id===this.self);}
  get time(){return this.view?this.view.time+Math.min(130,performance.now()-this.received)+Math.min(65,(parseInt(hud('latency').textContent??'0')||0)/2):0;}
@@ -105,7 +106,7 @@ export class CombatVisual{
   }
  }
  predict(f:InputFrame,state:PlayerState){
-  const p=this.player;if(!p||p.hp<=0){this.predictedActions=f.actions;return;}
+  const p=this.player;if(!p||p.hp<=0||this.view?.run&&(this.view.complete||this.view.run.failed)){this.predictedActions=f.actions;return;}
   const pressed=f.actions&~this.predictedActions;this.predictedActions=f.actions;
   if(state.stunned||(p.stunUntil??0)>this.time||state.blocking||p.reloadUntil>this.time||p.channel)return;
   const slots=abilities(p.loadout),now=performance.now();
@@ -201,6 +202,7 @@ export class CombatVisual{
  render(delta:number,state:PlayerState){
   const g=this.art.clear(),tg=this.telegraphs.clear(),eg=this.effects.clear(),v=this.view;if(!v)return;
   const now=performance.now(),time=this.time;
+  if(v.run?.portal){const {x,y}=v.run.portal,r=30+Math.sin(now/220)*4;g.fillStyle(0x72d8ac,.15).fillCircle(x,y,r+16);g.lineStyle(4,0x8ce1b9,.95).strokeCircle(x,y,r);g.lineStyle(2,0xd3ffe7,.65).strokeCircle(x,y,r-10);for(let j=0;j<6;j++){const a=now/480+j*Math.PI/3;g.fillStyle(0xb2f6d3,.9).fillCircle(x+Math.cos(a)*r,y+Math.sin(a)*r,3);}}
   for(const a of v.hazards??[]){const ps=points(a,telegraphStage(a,time).growth);tg.fillStyle(0x781c26,.68).fillPoints(ps,true);tg.lineStyle(3,0xe54d59,.95).strokePoints(ps,true);}
   for(const e of v.enemies){
    const p=this.enemies.get(e.id);if(!p)continue;
@@ -219,7 +221,7 @@ export class CombatVisual{
    if(e.kind==='boss')g.lineStyle(2,0xe5ba6b,.8).strokeCircle(p.x,p.y,e.radius+6);
    // Tier rings are outlines, not additional filled shapes.
    for(let i=1;i<Math.min(6,e.tier??1);i++)enemyShape(g,e.kind,p.x,p.y,e.radius+i*4,e.angle,null,edge,1.7,.9);
-   enemyShape(g,e.kind,p.x,p.y,e.radius,e.angle,tint,edge);
+   if(e.bossStyle==='sentinel'){const ps=polygon(p.x,p.y,e.radius,7,e.angle);g.fillStyle(0x9c7552,1).fillPoints(ps,true);g.lineStyle(3,0xffdca2,.95).strokePoints(ps,true);}else enemyShape(g,e.kind,p.x,p.y,e.radius,e.angle,tint,edge);
    if(e.inner)enemyShape(g,e.inner,p.x,p.y,e.radius*.67,e.angle,0x29262e,0xffead4,1.7);
    if(e.element&&e.element!=='physical'){
     const star=Array.from({length:10},(_,i)=>{const theta=-Math.PI/2+i*Math.PI/5,r=i%2?2.7:6;return {x:p.x+Math.cos(theta)*r,y:p.y+Math.sin(theta)*r};});
@@ -276,11 +278,20 @@ export class CombatVisual{
   hud('resource-value').textContent=Math.floor(p.resource)+' / '+p.maxResource;
   hud('resource-fill').style.width=100*p.resource/p.maxResource+'%';
   hud('resource-fill').style.background=p.loadout.kit==='warrior'?'#dc8163':p.loadout.kit==='ranger'?'#e0b568':'#78a6eb';
-  hud('combat-objective').textContent=v.complete?'RIFT CLEARED · Return to hub':v.bossSpawned?'BOSS · Obsidian Warden':`${v.rift?'CRYPT RIFT':'TEST ENCOUNTER'} · ${v.enemies.filter(e=>!e.parentId).length} remaining`;
+  const run=v.run,terminal=v.complete||!!run?.failed;
+  const progress=run?Math.min(100,Math.floor(100*run.killed/run.target)):0;
+  const remaining=run?.remainingMs===undefined?undefined:Math.max(0,Math.ceil(run.remainingMs/1000));
+  const timer=remaining===undefined?'':` · ${Math.floor(remaining/60)}:${String(remaining%60).padStart(2,'0')}`;
+  const title=run?`${run.mode==='challenge'?'Challenge':'Standard'} T${run.tier}${timer}`:environmentName(v.rift);
+  const boss=v.enemies.find(e=>e.kind==='boss');
+  hud('rift-objective').textContent=v.complete?'RIFT CLEARED · Return portal open':run?.failed?'TIME EXPIRED · Return to hub':v.bossSpawned?`${title} · ${boss?.bossStyle==='sentinel'?'Ruin Sentinel':'Obsidian Warden'}`:run?`${title} · ${progress}%`:`${v.rift?'CRYPT RIFT':'TEST ENCOUNTER'} · ${v.enemies.filter(e=>!e.parentId).length} remaining`;
+  hud('rift-progress').hidden=!run||terminal||v.bossSpawned;hud('rift-progress-fill').style.width=progress+'%';
+  const portal=run?.portal;hud('rift-portal').hidden=!portal||Math.hypot(portal.x-state.x,portal.y-state.y)>RIFT_BALANCE.portalRadius-12;
+
   for(let i=0;i<2;i++){
    const button=hud('skill-'+i),a=slots[i],left=Math.max(0,p.ready[i]-t);
    button.querySelector('.skill-name')!.textContent=a.name;button.querySelector('.skill-state')!.textContent=a.kind==='none'?'—':p.channel?.slot===i?'Channeling':a.kind==='block'?(state.blocking?'Blocking':Math.round(shieldBlock(p.loadout)*100)+'% · Hold'):left>0?(left/1000).toFixed(1)+'s':a.cost?String(a.cost):'Ready';
-   button.classList.toggle('unready',a.kind==='none'||(a.kind!=='block'&&(state.blocking||!!p.channel||left>0||p.resource<a.cost||p.reloadUntil>t))||p.hp<=0||state.stunned);
+   button.classList.toggle('unready',a.kind==='none'||(a.kind!=='block'&&(state.blocking||!!p.channel||left>0||p.resource<a.cost||p.reloadUntil>t))||p.hp<=0||state.stunned||terminal);
    button.style.setProperty('--skill-accent','#'+color[a.element].toString(16).padStart(6,'0'));
    button.title=SLOT_KEYS[i]+' · '+a.name+(a.cost?' · '+a.cost+' '+resourceName(p.loadout.kit):'');
   }

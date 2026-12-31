@@ -1,3 +1,5 @@
+import { DEFAULT_RIFT_OPTIONS, initialUnlocks, validRiftOptions, canOpenRift, unlockNext } from '../shared/rift-run.ts';
+import type { RiftUnlocks } from '../shared/rift-run.ts';
 import { ARENA } from '../shared/arena.ts';
 import { roomRift, riftGeometry } from '../shared/rift.ts';
 import { canOccupy } from '../shared/simulation.ts';
@@ -13,7 +15,7 @@ import type { TickBudget } from '../shared/prediction.ts';
 import { DEFAULT_LOADOUT, validLoadout, normalizeLoadout, blockMask } from '../shared/combat-data.ts';
 import type { Loadout } from '../shared/combat-data.ts';
 import { movementFactor } from '../shared/status.ts';
-import { newRiftBattle, addCombatant, advanceBattle, combatInput, combatView } from '../shared/combat.ts';
+import { newRiftBattle, addCombatant, advanceBattle, combatInput, combatView, checkRiftClock, canUseRiftPortal, scaleRiftParty } from '../shared/combat.ts';
 import type { Battle } from '../shared/combat.ts';
 interface Env { WORLD:DurableObjectNamespace<GameWorld>; ASSETS:Fetcher }
 interface Connection { profile:Profile; room:string; position:PlayerState; seq:number; lastAt:number; previous:InputFrame|null; commandAt:number; loadout?:Loadout; mode?:'legacy'|'batch'; budget?:TickBudget; packets?:{at:number;credit:number}; ws:WebSocket }
@@ -25,7 +27,7 @@ export default {
   async fetch(req:Request,env:Env):Promise<Response>{
     const url=new URL(req.url);
     if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);
-    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:3,version:'0.3.0'});
+    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:3,version:'0.3.1'});
     if(!((url.pathname==='/api/session'&&req.method==='POST')||(url.pathname==='/api/socket'&&req.method==='GET'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')))return json({error:'Not found'},404);
     if(req.headers.get('Origin')!==url.origin)return json({error:'Origin rejected'},403);
     return env.WORLD.get(env.WORLD.idFromName('phase-one-world')).fetch(req);
@@ -48,15 +50,21 @@ export class GameWorld extends DurableObject<Env>{
       for(const c of this.connected.values())if(c.room!==HUB)await this.ensureBattle(c);
     });
   }
-  private async ensureBattle(c:Connection,fresh=false){
-    let entry=this.battles.get(c.room);
+  private async getBattle(room:string,create=false){
+    let entry=this.battles.get(room);
     if(!entry){
-      const stored=await this.ctx.storage.get<Battle>('battle:'+c.room);
-      const now=Date.now();
-      entry={battle:stored??newRiftBattle(roomRift(c.room),this.book.party(c.profile.id)?.members.length??1),lastAt:now,sentAt:0,savedAt:now};
-      this.battles.set(c.room,entry);
-      if(!stored)await this.ctx.storage.put('battle:'+c.room,entry.battle);
+      const stored=await this.ctx.storage.get<Battle>('battle:'+room);
+      if(!stored&&!create)return null;
+      const now=Date.now(),party=this.book.data.parties.find(p=>p.active===room);
+      entry={battle:stored??newRiftBattle(roomRift(room),party?.members.length??1,party?.riftOptions??DEFAULT_RIFT_OPTIONS,now),lastAt:now,sentAt:0,savedAt:now};
+      this.battles.set(room,entry);
+      if(!stored)await this.ctx.storage.put('battle:'+room,entry.battle);
     }
+    checkRiftClock(entry.battle,Date.now(),this.occupants(room).map(c=>({id:c.profile.id,position:c.position})));
+    return entry;
+  }
+  private async ensureBattle(c:Connection,fresh=false){
+    const entry=(await this.getBattle(c.room,true))!;
     const map=riftGeometry(entry.battle.rift);
     if(fresh||!canOccupy(c.position.x,c.position.y,ARENA.radius,map))c.position=createPlayer(map);
     const p=addCombatant(entry.battle,c.profile.id,c.loadout??DEFAULT_LOADOUT);
@@ -67,12 +75,34 @@ export class GameWorld extends DurableObject<Env>{
     this.attach(c);
     return entry;
   }
+  private async unlocks(id:string):Promise<RiftUnlocks>{return await this.ctx.storage.get<RiftUnlocks>('rift-unlocks:'+id)??initialUnlocks();}
+  private async settleRift(room:string){
+    const entry=this.battles.get(room),b=entry?.battle,run=b?.run;
+    if(!entry||!b||!run||run.settled||(!b.complete&&!run.failed))return;
+    // Freeze the eligible list at boss defeat; unlock records and completion checkpoint are atomic.
+    await this.ctx.storage.transaction(async txn=>{
+      if(b.complete)for(const id of run.eligible??[]){
+        const key='rift-unlocks:'+id,u=await txn.get<RiftUnlocks>(key)??initialUnlocks();
+        await txn.put(key,unlockNext(u,run));
+      }
+      await txn.put('battle:'+room,{...b,run:{...run,settled:true}});
+    });
+    run.settled=true;entry.savedAt=Date.now();
+  }
+  private async rescaleParty(room:string|undefined|null,size:number){
+    if(!room||size===0)return;
+    const entry=await this.getBattle(room);if(!entry)return;
+    scaleRiftParty(entry.battle,size);await this.saveBattle(room,true);
+  }
   private occupants(room:string){return [...this.connected.values()].filter(c=>c.room===room);}
   private advanceRoom(room:string,now:number){
     const entry=this.battles.get(room);
     if(!entry)return null;
     const members=this.occupants(room);
-    if(members.length)advanceBattle(entry.battle,members.map(c=>({id:c.profile.id,position:c.position})),now-entry.lastAt);
+    const actors=members.map(c=>({id:c.profile.id,position:c.position}));
+    checkRiftClock(entry.battle,now,actors);
+    if(members.length)advanceBattle(entry.battle,actors,now-entry.lastAt);
+    checkRiftClock(entry.battle,now,actors);
     entry.lastAt=now;
     return entry;
   }
@@ -138,7 +168,7 @@ export class GameWorld extends DurableObject<Env>{
     this.ctx.acceptWebSocket(server);
     const c:Connection={profile,room,position,seq:-1,lastAt:Date.now(),previous:null,commandAt:0,loadout,ws:server};
     this.connected.set(profile.id,c);this.profiles.set(profile.id,profile);this.attach(c);
-    if(room!==HUB)await this.ensureBattle(c);
+    if(room!==HUB){await this.ensureBattle(c);await this.settleRift(room);}
     if(previous)previous.ws.close(4001,'Session opened in another tab');
     await this.broadcast();
     return new Response(null,{status:101,webSocket:client});
@@ -154,7 +184,7 @@ export class GameWorld extends DurableObject<Env>{
       const p=this.book.party(c.profile.id);
       const party=p?{...p,people:await Promise.all(p.members.map(async id=>({...await this.profile(id),online:this.connected.has(id),room:this.connected.get(id)?.room??'offline'})))}:null;
       const invites=await Promise.all(this.book.data.invites.filter(i=>i.to===c.profile.id&&i.expires>Date.now()).map(async i=>({party:i.party,from:await this.profile(i.from)})));
-      const message:WorldView={type:'world',rift:this.battles.get(c.room)?.battle.rift,loadout:c.loadout??DEFAULT_LOADOUT,self:c.profile,room:c.room,players:all.filter(a=>a.room===c.room).map(a=>this.presence(a)),hub:c.room===HUB?all.filter(a=>a.room===HUB).map(a=>a.profile):[],party,invites};
+      const message:WorldView={type:'world',unlocks:await this.unlocks(c.profile.id),rift:this.battles.get(c.room)?.battle.rift,loadout:c.loadout??DEFAULT_LOADOUT,self:c.profile,room:c.room,players:all.filter(a=>a.room===c.room).map(a=>this.presence(a)),hub:c.room===HUB?all.filter(a=>a.room===HUB).map(a=>a.profile):[],party,invites};
       this.send(c,message);
     }
     for(const room of new Set(all.map(c=>c.room)))if(room!==HUB)this.sendBattle(room,Date.now(),true);
@@ -162,11 +192,17 @@ export class GameWorld extends DurableObject<Env>{
   private async transfer(id:string,room:string){
     const c=this.connected.get(id);
     const previousRoom=c?.room;
-    if(previousRoom&&previousRoom!==HUB)this.advanceRoom(previousRoom,Date.now());
+    if(previousRoom&&previousRoom!==HUB){this.advanceRoom(previousRoom,Date.now());await this.settleRift(previousRoom);}
     let position=createPlayer();
     if(c){c.room=room;c.position=position;c.previous=null;c.lastAt=Date.now();if(room!==HUB)await this.ensureBattle(c,true);position=c.position;this.attach(c);}
     await this.ctx.storage.put('location:'+id,{room,position});
-    if(previousRoom&&previousRoom!==HUB)await this.saveBattle(previousRoom,true);
+    if(previousRoom&&previousRoom!==HUB){
+      const old=this.battles.get(previousRoom)?.battle;
+      if(old?.run&&(old.complete||old.run.failed)&&!this.occupants(previousRoom).length){
+        const party=this.book.data.parties.find(p=>p.active===previousRoom);if(party){party.active=null;party.closeVotes=null;}
+      }
+      await this.saveBattle(previousRoom,true);
+    }
   }
   private async finishReady(){
     for(const p of this.book.data.parties){
@@ -199,7 +235,7 @@ export class GameWorld extends DurableObject<Env>{
       // Acknowledge every received tick, including ticks denied by the server speed budget.
       c.seq=m.frames[m.frames.length-1].sequence;c.lastAt=now;this.attach(c);
       for(const other of this.connected.values())if(other.room===c.room)this.send(other,{type:'position',player:this.presence(c),sequence:c.seq,room:c.room});
-      if(entry){this.sendBattle(c.room,now);await this.saveBattle(c.room);}
+      if(entry){await this.settleRift(c.room);this.sendBattle(c.room,now);await this.saveBattle(c.room);}
       return;
     }
     if(m.type==='input'){
@@ -213,7 +249,7 @@ export class GameWorld extends DurableObject<Env>{
       c.position=moveAuthoritative(c.position,{...m.frame,actions:0,moveX:c.previous?.moveX??0,moveY:c.previous?.moveY??0},now-c.lastAt,riftGeometry(this.battles.get(c.room)?.battle.rift));
       c.seq=m.frame.sequence;c.lastAt=now;c.previous=m.frame;this.attach(c);
       for(const other of this.connected.values())if(other.room===c.room)this.send(other,{type:'position',player:this.presence(c),sequence:c.seq,room:c.room});
-      if(c.room!==HUB){this.sendBattle(c.room,now);await this.saveBattle(c.room);}
+      if(c.room!==HUB){await this.settleRift(c.room);this.sendBattle(c.room,now);await this.saveBattle(c.room);}
       return;
     }
     const now=Date.now();if(now-c.commandAt<120)return;c.commandAt=now;this.attach(c);
@@ -233,17 +269,29 @@ export class GameWorld extends DurableObject<Env>{
           if(typeof m.id!=='string'||c.room!==HUB||this.connected.get(m.id)?.room!==HUB)throw Error('Player is not available in the hub.');
           this.book.invite(id,m.id,now,crypto.randomUUID());break;
         }
-        case 'accept':if(typeof m.party!=='string'||c.room!==HUB)throw Error('Invalid invite.');else this.book.accept(id,m.party,now);break;
+        case 'accept':if(typeof m.party!=='string'||c.room!==HUB)throw Error('Invalid invite.');else {this.book.accept(id,m.party,now);const party=this.book.party(id);await this.rescaleParty(party?.active,party?.members.length??0);}break;
         case 'decline':if(typeof m.party==='string')this.book.decline(id,m.party);else throw Error('Invalid invite.');break;
         case 'leave':{
           const party=this.book.party(id),room=party?.active;
-          this.book.leave(id);await this.transfer(id,HUB);
+          this.book.leave(id);await this.transfer(id,HUB);await this.rescaleParty(room,party?.members.length??0);
           if(room&&party?.members.length===0){this.battles.delete(room);await this.ctx.storage.delete('battle:'+room);}break;
         }
-        case 'open':if(c.room!==HUB)throw Error('Open instances from the hub.');else this.book.open(id,this.online());break;
+        case 'open':{
+          if(c.room!==HUB)throw Error('Open rifts from the hub.');
+          const options=m.options??DEFAULT_RIFT_OPTIONS;if(!validRiftOptions(options)||!canOpenRift(options,await this.unlocks(id)))throw Error('That rift tier is locked.');
+          this.book.open(id,this.online(),options);break;
+        }
         case 'ready':if(typeof m.yes!=='boolean')throw Error('Invalid response.');else this.book.respond(id,m.yes);break;
         case 'cancel':this.book.cancel(id);break;
-        case 'enter':if(c.room!==HUB)throw Error('Already in an instance.');else await this.transfer(id,this.book.canEnter(id));break;
+        case 'enter':{
+          if(c.room!==HUB)throw Error('Already in an instance.');const room=this.book.canEnter(id),entry=await this.getBattle(room);
+          if(entry?.battle.run&&(entry.battle.complete||entry.battle.run.failed)){await this.settleRift(room);if(!this.occupants(room).length){const p=this.book.party(id);if(p){p.active=null;p.closeVotes=null;}await this.saveBattle(room,true);await this.ctx.storage.put('parties',this.book.data);await this.broadcast();}throw Error('That rift has ended.');}
+          await this.transfer(id,room);break;
+        }
+        case 'portal':{
+          const entry=this.advanceRoom(c.room,now);if(!entry||!canUseRiftPortal(entry.battle,c.position))throw Error('Move closer to the return portal.');
+          await this.transfer(id,HUB);break;
+        }
         case 'return':if(c.room!==HUB)await this.transfer(id,HUB);break;
         case 'close':{
           const room=this.book.party(id)?.active,members=this.book.close(id,this.online());
@@ -262,7 +310,7 @@ export class GameWorld extends DurableObject<Env>{
   async webSocketClose(ws:WebSocket){
     const a=ws.deserializeAttachment() as Attachment|null;
     if(!a||this.connected.get(a.profile.id)?.ws!==ws)return;
-    const c=this.connected.get(a.profile.id)!;if(c.room!==HUB)this.advanceRoom(c.room,Date.now());this.connected.delete(a.profile.id);
+    const c=this.connected.get(a.profile.id)!;if(c.room!==HUB){this.advanceRoom(c.room,Date.now());await this.settleRift(c.room);}this.connected.delete(a.profile.id);
     if(c.room!==HUB)await this.saveBattle(c.room,true);
     await this.ctx.storage.put('location:'+a.profile.id,{room:c.room,position:c.position});
     this.book.disconnect(a.profile.id);await this.finishReady();

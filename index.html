@@ -12,7 +12,7 @@
     <div id="app">
       <header class="header">
         <div class="brand"><span class="brand-dot"></span><span>PROJECT <strong>D3</strong></span></div>
-        <div class="header-right"><span class="status" id="network-status">Connecting…</span><span class="version" id="version">v0.3.0</span></div>
+        <div class="header-right"><span class="status" id="network-status">Connecting…</span><span class="version" id="version">v0.3.1</span></div>
       </header>
       <main>
         <section class="titlebar">
@@ -24,10 +24,10 @@
             <div id="game" tabindex="0" aria-label="Game arena. Use WASD to move and mouse to aim. On touch devices, tap to move."></div>
             <div id="loading" role="status">Loading arena…</div>
             <div class="arena-top"><span><i></i> <b id="room-label">CONNECTING</b></span><span id="fps" aria-label="Frames per second">— FPS</span></div>
-            <div id="combat-objective" hidden></div>
+            <div id="combat-objective" hidden><span id="rift-objective"></span><div id="rift-progress" hidden><i id="rift-progress-fill"></i></div></div>
             <div id="combat-hud" hidden>
               <div class="combat-bars"><div class="combat-meter"><span>Health <b id="health-value">—</b></span><div><i id="health-fill"></i></div></div><div class="combat-meter"><span><span id="resource-label">Resource</span> <b id="resource-value">—</b></span><div><i id="resource-fill"></i></div></div></div>
-              <div id="combat-status" role="status"></div>
+              <div id="combat-status" role="status"></div><button id="rift-portal" type="button" hidden>Return portal · E</button>
               <div class="hotbar">
                 <button id="skill-0" data-action="1"><kbd>LMB</kbd><span class="skill-name">Primary</span><small class="skill-state">Ready</small></button>
                 <button id="skill-1" data-action="2"><kbd>RMB</kbd><span class="skill-name">Secondary</span><small class="skill-state">Ready</small></button>
@@ -59,7 +59,7 @@
               <div class="metric"><span>Protocol</span><strong id="protocol">v1</strong></div>
             </section>
             <section class="panel-section last">
-              <h2>Combat practice</h2><ul><li>Pick a test kit in the hub, then open an instance.</li><li>Watch the growing dotted area and two warning flashes.</li><li>Buckler: click its equipped mouse button just after the final flash. Hold a shield to block; dodge or block dark red attacks.</li><li>Defeat the pack and the Obsidian Warden.</li></ul>
+              <h2>Combat practice</h2><ul><li>Pick a test kit in the hub, then open an instance.</li><li>Watch the growing dotted area and two warning flashes.</li><li>Buckler: click its equipped mouse button just after the final flash. Hold a shield to block; dodge or block dark red attacks.</li><li>Defeat enemies to summon the rift boss. Use the return portal after victory.</li></ul>
             </section>
           </aside>
         </div>

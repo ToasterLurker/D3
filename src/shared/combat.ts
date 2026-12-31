@@ -2,6 +2,8 @@ import { ARENA } from './arena.ts';
 import type { ArenaGeometry } from './arena.ts';
 import { generateRift, riftGeometry, seededRandom, RIFT_RULES } from './rift.ts';
 import type { RiftDescriptor } from './rift.ts';
+import { DEFAULT_RIFT_OPTIONS, RIFT_BALANCE, newRiftRun, updateRunClock } from './rift-run.ts';
+import type { RiftOptions, RiftRun } from './rift-run.ts';
 import { canOccupy, combatPosition, createPlayer } from './simulation.ts';
 import type { PlayerState } from './simulation.ts';
 import { Action } from './protocol.ts';
@@ -19,7 +21,7 @@ import type { ControlEffect, ControlKind, Body } from './control.ts';
 export const BASE_ENEMIES=['swarmer','archer','soldier','brute'] as const;
 export type BaseEnemy=typeof BASE_ENEMIES[number];
 export type EnemyKind=BaseEnemy|'grunt'|'shooter'|'caster'|'support'|'boss';
-export interface EnemyTraits {inner?:BaseEnemy;tier?:number;element?:Damage;elite?:boolean;statusChance?:number;defenses?:Defenses;modifier?:EliteModifier;parentId?:string;control?:ControlEffect}
+export interface EnemyTraits {riftPower?:number;bossStyle?:'warden'|'sentinel';inner?:BaseEnemy;tier?:number;element?:Damage;elite?:boolean;statusChance?:number;defenses?:Defenses;modifier?:EliteModifier;parentId?:string;control?:ControlEffect}
 export type Shape='cone'|'circle'|'line';
 export interface Area {shape:Shape;x:number;y:number;angle:number;range:number;width:number}
 export interface Telegraph extends Area {start:number;growEnd:number;hitAt:number;damage:number;healing:boolean;parryable:boolean;status?:'poison';element?:Damage;projectile?:boolean;statusChance?:number;statusOnly?:Damage;control?:ControlEffect}
@@ -31,9 +33,9 @@ export interface Projectile {id:number;x:number;y:number;angle:number;speed:numb
 export type EffectKind='control'|'summon'|'teleport'|'barrier'|'immune'|'chain'|'swing'|'shot'|'burst'|'line'|'guard'|'parry'|'parried'|'blocked'|'parryFailed'|'dodge'|'hit'|'heal'|'enemyHit'|'death'|'evade'|'reload'|'revive';
 export interface CombatEvent {id:number;t:number;kind:EffectKind;x:number;y:number;angle?:number;range?:number;width?:number;shape?:Shape;element?:Damage;actor?:string;target?:string;amount?:number;slot?:number;sequence?:number;parryFailure?:'early'|'late'|'missed';targetX?:number;targetY?:number;controlKind?:ControlKind}
 export interface EliteHazard extends Telegraph {sourceId:string}
-export interface Battle {rift?:RiftDescriptor;hazards?:EliteHazard[];time:number;enemies:Enemy[];players:Record<string,Combatant>;projectiles:Projectile[];events:CombatEvent[];nextId:number;bossSpawned:boolean;complete:boolean;scale:number;seed:number}
+export interface Battle {rift?:RiftDescriptor;run?:RiftRun;hazards?:EliteHazard[];time:number;enemies:Enemy[];players:Record<string,Combatant>;projectiles:Projectile[];events:CombatEvent[];nextId:number;bossSpawned:boolean;complete:boolean;scale:number;seed:number}
 export interface Actor {id:string;position:PlayerState}
-export interface CombatView {rift?:RiftDescriptor;hazards?:EliteHazard[];type:'combat';room:string;time:number;enemies:Enemy[];players:Combatant[];projectiles:Projectile[];events:CombatEvent[];bossSpawned:boolean;complete:boolean}
+export interface CombatView {rift?:RiftDescriptor;run?:RiftRun;hazards?:EliteHazard[];type:'combat';room:string;time:number;enemies:Enemy[];players:Combatant[];projectiles:Projectile[];events:CombatEvent[];bossSpawned:boolean;complete:boolean}
 const ENEMIES:Record<EnemyKind,{hp:number;radius:number;speed:number;range:number;damage:number;wait:number}>={
  swarmer:{hp:50,radius:13,speed:128,range:44,damage:9,wait:750},
  archer:{hp:60,radius:16,speed:82,range:260,damage:13,wait:1600},
@@ -49,7 +51,7 @@ export function tierMultiplier(tier=1){return 1+.5*(Math.max(1,Math.floor(tier))
 export function enemyBehavior(e:Enemy):EnemyKind{return e.inner??e.kind;}
 export function enemyStats(e:Enemy){
  const base=ENEMIES[e.kind],behavior=ENEMIES[enemyBehavior(e)];
- return {...base,damage:Math.round(base.damage*tierMultiplier(e.tier)),range:behavior.range,wait:behavior.wait};
+ return {...base,damage:Math.round(base.damage*tierMultiplier(e.tier)*(e.riftPower??1)),range:behavior.range,wait:behavior.wait};
 }
 export function enemy(id:string,kind:EnemyKind,x:number,y:number,scale:number,time=0,traits:EnemyTraits={}):Enemy{
  const s=ENEMIES[kind];const tier=traits.tier??1;
@@ -64,24 +66,43 @@ export function newBattle(partySize=1):Battle{
  return {time:0,hazards:[],enemies:[enemy('swarmer-1','swarmer',530,360,scale),enemy('swarmer-2','swarmer',870,560,scale),enemy('swarmer-3','swarmer',520,565,scale,0,{modifier:'volatile'}),enemy('archer-1','archer',980,365,scale,0,{modifier:'vampiric',control:{kind:'root',chance:.20}}),enemy('ranged-swarmer','swarmer',1010,560,scale,0,{inner:'archer',tier:2,modifier:'frenzied'}),enemy('magic-archer','archer',920,475,scale,0,{element:'arcane',modifier:'shielded',statusChance:.25}),enemy('melee-archer','archer',610,580,scale,0,{inner:'swarmer',element:'fire',statusChance:.25,modifier:'phasewalker'}),enemy('soldier-1','soldier',580,300,scale,0,{modifier:'summoner',control:{kind:'stun',chance:.15}}),enemy('brute-1','brute',820,275,scale,0,{modifier:'mending',control:{kind:'knockback',chance:.35}}),enemy('ranged-brute','brute',1050,760,scale,0,{inner:'archer'}),enemy('slamming-soldier','soldier',820,660,scale,0,{inner:'brute',element:'frost',statusChance:.25,defenses:{frost:50},modifier:'frostbound'})],players:{},projectiles:[],events:[],nextId:1,bossSpawned:false,complete:false,scale,seed:1337};
 }
 
-export function newRiftBattle(rift:RiftDescriptor,partySize=1):Battle{
+export function newRiftBattle(rift:RiftDescriptor,partySize=1,options:RiftOptions=DEFAULT_RIFT_OPTIONS,now=0):Battle{
  const b=newBattle(partySize),map=generateRift(rift),rand=seededRandom(rift.seed^0x517e12);
  b.rift=rift;b.seed=rift.seed;
  const rooms=map.chunks.filter(c=>c.id!==map.spawnChunk&&c.id!==map.bossChunk);
  // Terrain and encounter placement use independent random streams.
- const roster=b.enemies.slice();
- for(let i=roster.length-1;i>0;i--){const j=Math.floor(rand()*(i+1));[roster[i],roster[j]]=[roster[j],roster[i]];}
  const offsets=[{x:0,y:-78},{x:78,y:0},{x:0,y:78},{x:-78,y:0}];
- roster.forEach((e,i)=>{
-  const room=rooms[i%rooms.length],offset=offsets[Math.floor(i/rooms.length)];
-  e.x=room.center.x+offset.x;e.y=room.center.y+offset.y;
- });
- b.enemies=roster;return b;
+ const elements:Damage[]=['arcane','fire','frost','lightning','poison'];
+ const pick=<T>(list:readonly T[])=>list[Math.floor(rand()*list.length)];
+ const roster:Enemy[]=[];
+ for(const room of rooms){
+  const count=RIFT_BALANCE.packMin+Math.floor(rand()*(RIFT_BALANCE.packMax-RIFT_BALANCE.packMin+1));
+  for(let i=0;i<count;i++){
+   const kind=pick(BASE_ENEMIES),traits:EnemyTraits={riftPower:1+(options.tier-1)*RIFT_BALANCE.tierDamage};
+   if(rand()<RIFT_BALANCE.hybridChance)traits.inner=pick(BASE_ENEMIES.filter(k=>k!==kind));
+   if(rand()<RIFT_BALANCE.elementChance){traits.element=pick(elements);traits.statusChance=.20;}
+   if(rand()<RIFT_BALANCE.eliteChance)traits.modifier=pick(ELITE_MODIFIERS);
+   if(rand()<RIFT_BALANCE.tierTwoChance)traits.tier=2;
+   if(rand()<.10)traits.control={kind:pick(['stun','root','knockback'] as const),chance:.20};
+   const o=offsets[(i+room.rotation)%offsets.length];
+   roster.push(enemy('pack-'+room.id+'-'+i,kind,room.center.x+o.x,room.center.y+o.y,b.scale*(1+(options.tier-1)*RIFT_BALANCE.tierHealth),0,traits));
+  }
+ }
+ b.enemies=roster;b.run=newRiftRun(options,roster.length,now);return b;
 }
 const terrain=(b:Battle)=>riftGeometry(b.rift);
 const battleClear=(b:Battle,a:{x:number;y:number},c:{x:number;y:number},r=2)=>segmentClear(a,c,r,terrain(b));
 const battleOccupy=(b:Battle,x:number,y:number,r:number)=>canOccupy(x,y,r,terrain(b));
 
+export function scaleRiftParty(b:Battle,size:number){
+ if(!b.run||b.complete||b.run.failed)return;
+ const next=1+.5*(Math.min(4,Math.max(1,size))-1);if(next===b.scale)return;
+ for(const e of b.enemies){if(e.hp<=0)continue;const fraction=e.hp/e.maxHp;
+  e.maxHp=Math.max(1,Math.round(ENEMIES[e.kind].hp*next*tierMultiplier(e.tier)*(1+(b.run.tier-1)*RIFT_BALANCE.tierHealth)));
+  e.hp=Math.max(1,Math.min(e.maxHp,Math.round(e.maxHp*fraction)));
+ }
+ b.scale=next;
+}
 export function makeCombatant(id:string,loadout:Loadout):Combatant{
  const hp=maxHealth(loadout.stats),max=maxResource(loadout);
  return {id,loadout,hp,maxHp:hp,resource:loadout.kit==='warrior'?0:max,maxResource:max,ready:[0,0,0,0,0,0],parryUntil:0,guardUntil:0,dodgeUntil:0,potionAt:0,reloadUntil:0,lastCombat:0,poisonUntil:0,poisonNext:0,deadAt:null,interact:false,interactAt:0,revive:0,actions:0};
@@ -125,7 +146,7 @@ export function nextWaypoint(from:{x:number;y:number},to:{x:number;y:number},rad
  }
  if(!seen.has(target))return from;
  let step=target;while(seen.get(step)!==start)step=seen.get(step)!;
- return distance(from,pos(start))>8?pos(start):pos(step);
+ return segmentClear(from,pos(step),radius,arena)?pos(step):pos(start);
 }
 function moveEnemy(b:Battle,e:Enemy,target:{x:number;y:number},dt:number,retreat=false){
  if((e.rootUntil??0)>b.time)return;
@@ -182,7 +203,7 @@ function summonMinions(b:Battle,e:Enemy,actors:Actor[],kind:'swarmer'|'support',
  const living=b.enemies.filter(o=>o.parentId===e.id&&o.hp>0).length;
  for(let i=0;i<Math.min(count,cap-living);i++){
   const pos=freeSpot(b,e,ENEMIES[kind].radius,e.radius+ENEMIES[kind].radius+8,actors);if(!pos)break;
-  const minion=enemy('minion-'+b.nextId++,kind,pos.x,pos.y,b.scale,b.time,{parentId:e.id,tier:e.tier??1});
+  const minion=enemy('minion-'+b.nextId++,kind,pos.x,pos.y,b.scale*(1+((b.run?.tier??1)-1)*RIFT_BALANCE.tierHealth),b.time,{parentId:e.id,tier:e.tier??1,riftPower:e.riftPower});
   b.enemies.push(minion);emit(b,{kind:'summon',x:pos.x,y:pos.y,actor:e.id,target:minion.id,element:kind==='support'?'frost':'arcane'});
  }
 }
@@ -278,7 +299,7 @@ function hurtPlayer(b:Battle,a:Actor,p:Combatant,n:number,attacker?:Enemy,parrya
  if(status&&!statusImmune(p.loadout.defenses,'poison')){p.poisonUntil=b.time+3000;p.poisonNext=b.time+600;}
  if(p.hp>0&&chance>0&&random(b)<chance){if(statusImmune(p.loadout.defenses,element))emit(b,{kind:'immune',...loc,target:a.id,element});else {applyStatus(p.statuses??={},STATUS_FOR[element],b.time,n,attacker?.id??'');a.position.moveFactor=movementFactor(p.statuses,b.time);}}
  emit(b,{kind:'hit',...loc,amount:damage,target:a.id,element});
- if(p.hp===0){p.stunUntil=0;p.rootUntil=0;a.position.stunned=false;a.position.rooted=false;p.statuses=undefined;a.position.moveFactor=1;p.channel=undefined;p.volley=undefined;p.deadAt=b.time;p.revive=0;p.blocking=false;a.position.blocking=false;a.position.downed=true;if(a.position.dodge)a.position.dodge.ticks=0;emit(b,{kind:'death',...loc,target:a.id});}
+ if(p.hp===0){if(b.run?.deadline!==undefined){b.run.deadline-=RIFT_BALANCE.deathPenaltyMs;b.run.remainingMs=Math.max(0,(b.run.remainingMs??0)-RIFT_BALANCE.deathPenaltyMs);}p.stunUntil=0;p.rootUntil=0;a.position.stunned=false;a.position.rooted=false;p.statuses=undefined;a.position.moveFactor=1;p.channel=undefined;p.volley=undefined;p.deadAt=b.time;p.revive=0;p.blocking=false;a.position.blocking=false;a.position.downed=true;if(a.position.dodge)a.position.dodge.ticks=0;emit(b,{kind:'death',...loc,target:a.id});}
  return true;
 }
 // Reserve all direct targets before chaining so area attacks never double-hit them.
@@ -332,7 +353,7 @@ function windup(b:Battle,e:Enemy,target:Actor|null,ally?:Enemy):Telegraph{
   case 'brute':shape='circle';range=117;width=0;break;
   case 'caster':shape='circle';x=target!.position.x;y=target!.position.y;range=76;width=0;parryable=false;status='poison';break;
   case 'support':shape='circle';x=ally?.x??e.x;y=ally?.y??e.y;range=94;width=0;healing=true;parryable=false;break;
-  case 'boss':e.turn++;if(e.turn%3===1){shape='circle';range=160;width=0;}else if(e.turn%3===2){shape='cone';range=190;width=1.05;}else{shape='line';range=340;width=31;parryable=false;}break;
+  case 'boss':e.turn++;if(e.bossStyle==='sentinel'){if(e.turn%3===1){shape='circle';x=target!.position.x;y=target!.position.y;range=90;width=0;parryable=false;}else if(e.turn%3===2){shape='cone';range=220;width=1.45;}else{shape='circle';range=180;width=0;}}else if(e.turn%3===1){shape='circle';range=160;width=0;}else if(e.turn%3===2){shape='cone';range=190;width=1.05;}else{shape='line';range=340;width=31;parryable=false;}break;
  }
  const growEnd=b.time+Math.round((behavior==='swarmer'?200:behavior==='archer'?500:behavior==='soldier'?400:behavior==='brute'?680:e.kind==='boss'?800:550)/enemyAttackFactor(e,b.time));
  return {shape,x,y,angle,range,width,start:b.time,growEnd,hitAt:projectile?growEnd:growEnd+295+PARRY_WINDOW,damage:s.damage,healing,parryable,status,element:e.element??(status?'poison':'physical'),projectile,statusChance:e.statusChance,control:e.control};
@@ -357,7 +378,7 @@ function triggerEnemy(b:Battle,e:Enemy,a:Telegraph,actors:Actor[]){
   return;
  }
  emit(b,{kind:'enemyHit',x:a.x,y:a.y,angle:a.angle,range:a.range,width:a.width,shape:a.shape,element:a.healing?'frost':a.element??(a.status?'poison':'fire')});
- if(a.healing){for(const ally of b.enemies)if(ally.hp>0&&areaContains(a,ally,ally.radius)){const n=Math.min(ally.maxHp-ally.hp,Math.round(19*b.scale));if(n>0){ally.hp+=n;emit(b,{kind:'heal',x:ally.x,y:ally.y,amount:n,target:ally.id});}}}
+ if(a.healing){for(const ally of b.enemies)if(ally.hp>0&&areaContains(a,ally,ally.radius)&&(!b.rift||battleClear(b,a,ally))){const n=Math.min(ally.maxHp-ally.hp,Math.round(19*b.scale));if(n>0){ally.hp+=n;emit(b,{kind:'heal',x:ally.x,y:ally.y,amount:n,target:ally.id});}}}
  else playerHits(b,actors.filter(actor=>b.players[actor.id]?.hp>0&&areaContains(a,actor.position,ARENA.radius)&&((a.shape==='circle'&&!b.rift)||battleClear(b,a.shape==='circle'?a:e,actor.position))),actors,a.damage,e,a.element??(a.status?'poison':'physical'),a.statusChance,a.parryable,a.status,a.hitAt,a.control,a);
 }
 function restore(b:Battle,a:Actor,p:Combatant,checkpoint:boolean){
@@ -370,6 +391,7 @@ function clearImmune(s:StatusState|undefined,defenses:Defenses|undefined){
 }
 function updateRoom(b:Battle,actors:Actor[],dt:number){
  b.time+=dt;
+ if(b.run&&(b.complete||b.run.failed)){for(const a of actors){const p=b.players[a.id];if(p?.hp===0)restore(b,a,p,true);if(p){p.statuses=undefined;p.stunUntil=0;p.rootUntil=0;syncPlayerControl(b,a,p);a.position.moveFactor=1;}}b.events=b.events.filter(e=>b.time-e.t<1100);return;}
  const alive=actors.filter(a=>b.players[a.id]?.hp>0);
  for(const a of actors){
   const p=b.players[a.id];if(!p)continue;
@@ -418,8 +440,8 @@ function updateRoom(b:Battle,actors:Actor[],dt:number){
   const d=distance(e,target.position),s=enemyStats(e),behavior=enemyBehavior(e);e.angle=Math.atan2(target.position.y-e.y,target.position.x-e.x);
   if(e.kind==='support'){
    const ally=b.enemies.filter(o=>o.hp>0&&o.hp<o.maxHp&&o!==e).sort((x,y)=>(x.id===e.parentId?-1:y.id===e.parentId?1:distance(e,x)-distance(e,y)))[0];
-   if(ally&&distance(e,ally)<s.range&&b.time>=e.nextAt){e.attack=windup(b,e,null,ally);continue;}
-   if(ally&&distance(e,ally)>=s.range){moveEnemy(b,e,ally,dt);continue;}
+   if(ally&&distance(e,ally)<s.range&&(!b.rift||battleClear(b,e,ally))&&b.time>=e.nextAt){e.attack=windup(b,e,null,ally);continue;}
+   if(ally&&(distance(e,ally)>=s.range||(b.rift&&!battleClear(b,e,ally)))){moveEnemy(b,e,ally,dt);continue;}
    if(e.parentId){const parent=b.enemies.find(o=>o.id===e.parentId);if(d<100)moveEnemy(b,e,target.position,dt,true);else if(parent&&distance(e,parent)>120)moveEnemy(b,e,parent,dt);continue;}
    if(!ally&&d<=78&&b.time>=e.nextAt){e.attack=windup(b,e,target);e.attack.healing=false;e.attack.shape='cone';e.attack.range=85;e.attack.parryable=true;}
    else if(!ally&&d>72)moveEnemy(b,e,target.position,dt);else if(ally&&d<115)moveEnemy(b,e,target.position,dt,true);
@@ -464,11 +486,35 @@ function updateRoom(b:Battle,actors:Actor[],dt:number){
  for(const hazard of b.hazards??[])if(hazard.hitAt<=b.time){const source=b.enemies.find(e=>e.id===hazard.sourceId);if(source)triggerEnemy(b,source,hazard,actors);}
  b.hazards=(b.hazards??[]).filter(h=>h.hitAt>b.time);
  b.enemies=b.enemies.filter(e=>!e.parentId||e.hp>0);
- if(!b.enemies.some(e=>e.hp>0)&&!b.hazards.length){
+ if(b.run){
+  const run=b.run;if(run.deadline!==undefined&&run.remainingMs===0){checkRiftClock(b,run.deadline,actors);return;}run.killed=b.enemies.filter(e=>e.kind!=='boss'&&!e.parentId&&e.hp<=0).length;
+  if(!b.bossSpawned&&run.killed>=run.target){
+   const map=generateRift(b.rift!),pos=map.boss;const spot=freeSpot(b,pos,ENEMIES.boss.radius,80,actors)??pos;
+   const bossStyle=b.rift?.environment==='ruins'?'sentinel':'warden';
+   b.bossSpawned=true;b.enemies.push(enemy('boss','boss',spot.x,spot.y,b.scale*(1+(run.tier-1)*RIFT_BALANCE.tierHealth),b.time+800,{bossStyle,riftPower:1+(run.tier-1)*RIFT_BALANCE.tierDamage}));
+  }else if(b.bossSpawned){
+   const boss=b.enemies.find(e=>e.kind==='boss');
+   if(boss&&boss.hp<=0){b.complete=true;run.portal={x:boss.x,y:boss.y};run.eligible=actors.map(a=>a.id);stopRiftCombat(b,actors);}
+  }
+ }else if(!b.enemies.some(e=>e.hp>0)&&!b.hazards.length){
   if(!b.bossSpawned){b.bossSpawned=true;const map=b.rift?generateRift(b.rift):undefined;const pos=map?.boss??{x:980,y:460};const spot=map?freeSpot(b,pos,ENEMIES.boss.radius,80,actors)??pos:pos;b.enemies.push(enemy('boss','boss',spot.x,spot.y,b.scale,b.time+800));}
   else b.complete=true;
  }
  b.events=b.events.filter(e=>b.time-e.t<1100);
+}
+function stopRiftCombat(b:Battle,actors:Actor[]){
+ b.projectiles=[];b.hazards=[];
+ for(const e of b.enemies){e.attack=null;e.phase=undefined;}
+ for(const p of Object.values(b.players)){p.channel=undefined;p.volley=undefined;p.parryUntil=0;p.statuses=undefined;p.poisonUntil=0;p.stunUntil=0;p.rootUntil=0;p.blocking=false;p.interact=false;}
+ for(const a of actors){const p=b.players[a.id];if(!p)continue;if(p.hp<=0)restore(b,a,p,true);a.position.blocking=false;a.position.moveFactor=1;syncPlayerControl(b,a,p);}
+}
+export function checkRiftClock(b:Battle,now:number,actors:Actor[]=[]){
+ if(!b.run)return;
+ const wasFailed=b.run.failed;updateRunClock(b.run,now,b.complete,terrain(b).spawn);
+ if(!wasFailed&&b.run.failed)stopRiftCombat(b,actors);
+}
+export function canUseRiftPortal(b:Battle,pos:{x:number;y:number}){
+ return !!b.run?.portal&&(b.complete||!!b.run.failed)&&distance(b.run.portal,pos)<=RIFT_BALANCE.portalRadius&&battleClear(b,b.run.portal,pos);
 }
 export function advanceBattle(b:Battle,actors:Actor[],elapsedMs:number){
  let time=Math.min(200,Math.max(0,elapsedMs));
@@ -524,7 +570,7 @@ function attack(b:Battle,actor:Actor,p:Combatant,a:Ability,slot:number,frame:Inp
 }
 /** Only called after the movement tick passes the server's real-time allowance. */
 export function combatInput(b:Battle,actor:Actor,p:Combatant,frame:InputFrame,previous:PlayerState,actors:Actor[]=[actor]){
- if(p.hp<=0){p.blocking=false;p.actions=frame.actions;return;}
+ if(p.hp<=0||(b.run&&(b.complete||b.run.failed))){p.blocking=false;p.actions=frame.actions;return;}
  syncPlayerControl(b,actor,p);if(actor.position.stunned){p.actions=frame.actions;return;}
  if(actor.position.dodge?.ticks===DODGE_TICKS-1&&previous.dodge?.ticks===0){
   p.dodgeUntil=b.time+185;emit(b,{kind:'dodge',x:actor.position.x,y:actor.position.y,angle:Math.atan2(actor.position.dodge.dy,actor.position.dodge.dx),actor:actor.id});
@@ -549,5 +595,5 @@ export function combatInput(b:Battle,actor:Actor,p:Combatant,frame:InputFrame,pr
  for(const i of [1,2,3,4,5,0])if(slotTriggered(slots[i],i,frame.actions,pressed)){if(attack(b,actor,p,slots[i],i,frame,actors))break;}
 }
 export function combatView(b:Battle,room:string,ids:Set<string>):CombatView{
- return {type:'combat',room,rift:b.rift,time:b.time,hazards:b.hazards??[],enemies:b.enemies.filter(e=>e.hp>0),players:Object.values(b.players).filter(p=>ids.has(p.id)),projectiles:b.projectiles,events:b.events,bossSpawned:b.bossSpawned,complete:b.complete};
+ return {type:'combat',room,rift:b.rift,run:b.run,time:b.time,hazards:b.hazards??[],enemies:b.enemies.filter(e=>e.hp>0),players:Object.values(b.players).filter(p=>ids.has(p.id)),projectiles:b.projectiles,events:b.events,bossSpawned:b.bossSpawned,complete:b.complete};
 }

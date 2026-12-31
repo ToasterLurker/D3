@@ -1,3 +1,5 @@
+import { initialUnlocks, RIFT_MODES } from '../shared/rift-run.ts';
+import type { RiftMode } from '../shared/rift-run.ts';
 import { CONTROL_KINDS } from '../shared/control.ts';
 import { DEFENSE_TYPES, SANDBOX_MAX_DEFENSE, defenseReduction, statusImmune } from '../shared/defense.ts';
 import type { Defenses } from '../shared/defense.ts';
@@ -151,6 +153,19 @@ export class Network {
       kitForm.append(stats,defensesPanel,saveKit);kitForm.onsubmit=e=>{e.preventDefault();const defenses:Defenses={};for(const type of DEFENSE_TYPES)defenses[type]=Number(defenseInputs[type].value);const loadout:Loadout={...selected(),defenses,stats:{str:Number(inputs.str.value),dex:Number(inputs.dex.value),int:Number(inputs.int.value)}};this.command('loadout',{loadout});};
       root.append(kitForm,el('p','Temporary stats and weapon abilities; class skills are not equipped.'));
     }
+    const riftPicker=(title:string)=>{
+      const form=document.createElement('form');form.className='profile-form kit-form rift-picker';
+      const mode=document.createElement('select'),tier=document.createElement('select'),modeLabel=el('label','Rift type'),tierLabel=el('label','Tier');
+      mode.setAttribute('aria-label','Rift type');tier.setAttribute('aria-label','Rift tier');
+      for(const value of RIFT_MODES){const o=document.createElement('option');o.value=value;o.textContent=value==='standard'?'Standard':'Challenge';mode.append(o);}
+      const unlocks=w.unlocks??initialUnlocks();
+      const refresh=()=>{tier.replaceChildren();for(let i=1;i<=unlocks[mode.value as RiftMode];i++){const o=document.createElement('option');o.value=String(i);o.textContent='Tier '+i;tier.append(o);}};
+      mode.onchange=refresh;refresh();modeLabel.append(mode);tierLabel.append(tier);
+      const fields=el('div','','kit-choice');fields.append(modeLabel,tierLabel);
+      const open=button(title,()=>{});open.type='submit';form.append(fields,open);
+      form.onsubmit=e=>{e.preventDefault();this.command('open',{options:{mode:mode.value,tier:Number(tier.value)}});};
+      return form;
+    };
     const p=w.party;
     root.append(el('h2',p?'Party · '+p.members.length+'/4':'Party'));
     if(p){
@@ -158,16 +173,16 @@ export class Network {
         const status=!member.online?'Offline':p.ready?p.ready[member.id]:member.room===HUB?'Hub':'Instance';
         root.append(row(member.name+(member.id===w.self.id?' (you)':'')+' · '+status));
       }
-      if(p.ready){root.append(el('p','Ready check: join now or enter later.'));if(p.ready[w.self.id]==='pending')root.append(button('Ready',()=>this.command('ready',{yes:true})),button('Later',()=>this.command('ready',{yes:false})));root.append(button('Cancel check',()=>this.command('cancel')));}
+      if(p.ready){root.append(el('p',(p.riftOptions?.mode==='challenge'?'Challenge':'Standard')+' · Tier '+(p.riftOptions?.tier??1)+' · Ready check'));if(p.ready[w.self.id]==='pending')root.append(button('Ready',()=>this.command('ready',{yes:true})),button('Later',()=>this.command('ready',{yes:false})));root.append(button('Cancel check',()=>this.command('cancel')));}
       else if(p.active){
-        root.append(el('p','Private instance is open.'));
+        root.append(el('p',(p.riftOptions?.mode==='challenge'?'Challenge':'Standard')+' · Tier '+(p.riftOptions?.tier??1)+' · Rift open'));
         root.append(w.room===HUB?button('Enter instance',()=>this.command('enter')):button('Return to hub',()=>this.command('return')));
         if(p.closeVotes)root.append(el('p','Close votes: '+p.closeVotes.length+'/'+p.people.filter(x=>x.online).length));
         if(!p.closeVotes?.includes(w.self.id))root.append(button(p.closeVotes?'Agree to close':'Close instance',()=>this.command('close')));
         if(p.closeVotes)root.append(button('Cancel close',()=>this.command('cancelClose')));
-      }else root.append(button('Open rift',()=>this.command('open')));
+      }else root.append(riftPicker('Open rift'));
       root.append(button('Leave party',()=>this.command('leave')));
-    }else root.append(button('Open solo rift',()=>this.command('open')));
+    }else root.append(riftPicker('Open solo rift'));
     for(const invite of w.invites){const r=row(invite.from.name+' invited you',button('Join',()=>this.command('accept',{party:invite.party})));r.append(button('Pass',()=>this.command('decline',{party:invite.party})));root.append(r);}
     if(w.room===HUB){
       root.append(el('h2','Hub players · '+w.hub.length));

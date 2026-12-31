@@ -1,3 +1,4 @@
+import { RIFT_BALANCE } from '../shared/rift-run.ts';
 import Phaser from 'phaser';
 import './style.css';
 import { Network } from './network.ts';
@@ -7,7 +8,7 @@ import type { Presence } from '../shared/multiplayer.ts';
 const net=new Network();
 import { ARENA } from '../shared/arena.ts';
 import type { ArenaGeometry } from '../shared/arena.ts';
-import { riftGeometry, RIFT_RULES } from '../shared/rift.ts';
+import { riftGeometry, RIFT_RULES, environmentName } from '../shared/rift.ts';
 import type { RiftGeometry } from '../shared/rift.ts';
 import { Action, FIXED_DT, PROTOCOL_VERSION } from '../shared/protocol.ts';
 import type { InputFrame } from '../shared/protocol.ts';
@@ -20,7 +21,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.3.0';
+const BUILD_VERSION = '0.3.1';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -50,6 +51,7 @@ class ArenaScene extends Phaser.Scene {
   private floor!:Phaser.GameObjects.Graphics;
   private actionPulse=0;
   private touchActions=0;
+  private portalPressed=false;
 
   constructor() { super('arena'); }
   create() {
@@ -61,6 +63,7 @@ class ArenaScene extends Phaser.Scene {
     this.effects = this.add.graphics().setDepth(4);
     this.debugArt = this.add.graphics().setDepth(5);
     this.combat=new CombatVisual(this);
+    $('rift-portal').addEventListener('click',()=>net.command('portal'));
     const keyboard = this.input.keyboard!;
     this.keys = keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,Q,R,E',false) as Record<string, Phaser.Input.Keyboard.Key>;
     const actionKeys:Record<string,number>={Space:Action.Dodge,KeyQ:Action.Potion,KeyR:Action.Reload,KeyE:Action.Interact};
@@ -130,8 +133,8 @@ class ArenaScene extends Phaser.Scene {
       const ids=new Set(w.players.filter(p=>p.id!==w.self.id).map(p=>p.id));
       for(const [id,r] of this.others)if(!ids.has(id)){r.name.destroy();this.others.delete(id);}
       for(const p of w.players)if(p.id!==w.self.id)this.updateRemote(p);
-      $('world-title').textContent=w.room==='hub'?'Shared hub':w.rift?'Crypt Rift':'Combat arena';
-      $('room-label').textContent=w.room==='hub'?'SHARED HUB':w.rift?'CRYPT RIFT':'COMBAT ARENA';
+      $('world-title').textContent=w.room==='hub'?'Shared hub':w.rift?environmentName(w.rift)+' Rift':'Combat arena';
+      $('room-label').textContent=w.room==='hub'?'SHARED HUB':w.rift?(environmentName(w.rift)+' RIFT').toUpperCase():'COMBAT ARENA';
       $<HTMLButtonElement>('reset').hidden=true;
     };
     net.onPosition=(p,sequence)=>{
@@ -170,10 +173,10 @@ class ArenaScene extends Phaser.Scene {
     return {x:point.x,y:point.y};
   }
   private drawArena() {
-    const arena=this.terrain;
+    const arena=this.terrain,ruins=net.world?.rift?.environment==='ruins'&&arena!==ARENA;
     const g=this.floor??(this.floor=this.add.graphics().setDepth(0));g.clear();
-    g.fillStyle(0x202a30,1).fillRect(0,0,arena.width,arena.height);
-    g.lineStyle(1,0x334047,0.65);
+    g.fillStyle(ruins?0x29352f:0x202a30,1).fillRect(0,0,arena.width,arena.height);
+    g.lineStyle(1,ruins?0x3c4b3d:0x334047,0.65);
     for(let x=0;x<=arena.width;x+=40) g.lineBetween(x,0,x,arena.height);
     for(let y=0;y<=arena.height;y+=40) g.lineBetween(0,y,arena.width,y);
     // Outer physical boundary.
@@ -189,7 +192,7 @@ class ArenaScene extends Phaser.Scene {
       for(const c of map.chunks){
         const {x,y}=c.center;
         g.fillStyle(c.id===map.spawnChunk?0x435e56:c.id===map.bossChunk?0x694c52:0x3a4349,.11).fillRect(c.col*size+28,c.row*size+28,size-56,size-56);
-        g.lineStyle(1,0x65716d,.24).strokeRect(c.col*size+49,c.row*size+49,size-98,size-98);
+        g.lineStyle(1,0x65716d,ruins?.07:.24).strokeRect(c.col*size+49,c.row*size+49,size-98,size-98);
         if(c.id===map.spawnChunk||c.id===map.bossChunk){
           const color=c.id===map.spawnChunk?0x6ea58d:0x977071;
           g.lineStyle(2,color,.65).strokeCircle(x,y,80);g.lineStyle(1,color,.35).strokeCircle(x,y,61);
@@ -198,7 +201,7 @@ class ArenaScene extends Phaser.Scene {
       }
       for(const o of map.obstacles){
         g.fillStyle(0x10171b,.45).fillRect(o.x+4,o.y+5,o.width,o.height);
-        g.fillStyle(0x354049,1).fillRect(o.x,o.y,o.width,o.height);
+        g.fillStyle(ruins?0x57584b:0x354049,1).fillRect(o.x,o.y,o.width,o.height);
         g.lineStyle(2,0x65716f,.85).strokeRect(o.x,o.y,o.width,o.height);
         if(o.width>35&&o.height>35)g.lineStyle(1,0x4d5e60,.6).strokeRect(o.x+6,o.y+6,o.width-12,o.height-12);
       }
@@ -249,6 +252,9 @@ class ArenaScene extends Phaser.Scene {
       
       if(down('SPACE'))actions|=Action.Dodge;if(down('Q'))actions|=Action.Potion;if(down('R'))actions|=Action.Reload;if(down('E'))actions|=Action.Interact;
     }
+    const portal=this.combat.view?.run?.portal,interact=!!(actions&Action.Interact);
+    if(portal&&interact&&!this.portalPressed&&Math.hypot(portal.x-this.state.x,portal.y-this.state.y)<=RIFT_BALANCE.portalRadius-12){net.flushIfDue();net.command('portal');}
+    this.portalPressed=interact;
     this.actionPulse=0;
     return {version:PROTOCOL_VERSION,sequence:this.seq++,moveX:mx,moveY:my,aimX:this.aim.x,aimY:this.aim.y,actions};
   }
