@@ -6,15 +6,16 @@ const net=new Network();
 import { ARENA } from '../shared/arena.ts';
 import { Action, FIXED_DT, PROTOCOL_VERSION } from '../shared/protocol.ts';
 import type { InputFrame } from '../shared/protocol.ts';
-import { createPlayer, stepPlayer } from '../shared/simulation.ts';
+import { createPlayer, stepPlayer, canOccupy } from '../shared/simulation.ts';
 import type { PlayerState } from '../shared/simulation.ts';
+import { PredictionHistory } from '../shared/prediction.ts';
 
 const $ = <T extends HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.1.0';
+const BUILD_VERSION = '0.1.1';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -37,7 +38,8 @@ class ArenaScene extends Phaser.Scene {
   private uiTime = 0;
   private others = new Map<string,{target:Presence;current:PlayerState;name:Phaser.GameObjects.Text}>();
   private remoteArt!:Phaser.GameObjects.Graphics;
-  private correction:PlayerState|null=null;
+  private prediction=new PredictionHistory();
+  private visualOffset={x:0,y:0};
 
   constructor() { super('arena'); }
   create() {
@@ -102,7 +104,7 @@ class ArenaScene extends Phaser.Scene {
     });
     net.onWorld=(w,previous)=>{
       const own=w.players.find(p=>p.id===w.self.id);
-      if(own&&(!previous||previous.room!==w.room)){this.state={x:own.x,y:own.y,angle:own.angle};this.touchTarget=null;this.correction=null;this.feedback=[];}
+      if(own&&(!previous||previous.room!==w.room)){this.state={x:own.x,y:own.y,angle:own.angle};this.touchTarget=null;this.prediction.clear();this.visualOffset={x:0,y:0};this.feedback=[];}
       const ids=new Set(w.players.filter(p=>p.id!==w.self.id).map(p=>p.id));
       for(const [id,r] of this.others)if(!ids.has(id)){r.name.destroy();this.others.delete(id);}
       for(const p of w.players)if(p.id!==w.self.id)this.updateRemote(p);
@@ -110,12 +112,21 @@ class ArenaScene extends Phaser.Scene {
       $('room-label').textContent=w.room==='hub'?'SHARED HUB':'PRIVATE INSTANCE';
       $<HTMLButtonElement>('reset').hidden=true;
     };
-    net.onPosition=(p)=>{
-      if(p.id===net.world?.self.id){this.correction=p;}
+    net.onPosition=(p,sequence)=>{
+      if(p.id===net.world?.self.id){
+        const corrected=this.prediction.reconcile(p,sequence);
+        if(!corrected)return;
+        // The replayed state is immediately authoritative for collision, while
+        // minor visual corrections fade independently of player input.
+        const dx=this.state.x+this.visualOffset.x-corrected.x;
+        const dy=this.state.y+this.visualOffset.y-corrected.y;
+        this.visualOffset=Math.hypot(dx,dy)<=40?{x:dx,y:dy}:{x:0,y:0};
+        this.state={x:corrected.x,y:corrected.y,angle:this.state.angle};
+      }
       else this.updateRemote(p);
     };
     net.onDisconnect=()=>{
-      for(const r of this.others.values())r.name.destroy();this.others.clear();this.correction=null;
+      for(const r of this.others.values())r.name.destroy();this.others.clear();this.prediction.clear();this.visualOffset={x:0,y:0};
       $('world-title').textContent='Offline practice';$('room-label').textContent='OFFLINE';
       $<HTMLButtonElement>('reset').hidden=false;
     };
@@ -196,17 +207,14 @@ class ArenaScene extends Phaser.Scene {
     while(this.acc>=FIXED_DT){
       frame=this.frame();
       this.state=stepPlayer(this.state,frame,FIXED_DT);
+      if(net.input(frame))this.prediction.record(frame);
       this.acc-=FIXED_DT;
     }
-    if(frame)net.input(frame);
-    if(this.correction){
-      const dist=Math.hypot(this.correction.x-this.state.x,this.correction.y-this.state.y);
-      const moving=frame&&Math.hypot(frame.moveX,frame.moveY)>0.01;
-      if(dist>70){this.state.x=this.correction.x;this.state.y=this.correction.y;}
-      else if(!moving||dist>23){const alpha=moving?0.22:0.55;this.state.x+=(this.correction.x-this.state.x)*alpha;this.state.y+=(this.correction.y-this.state.y)*alpha;}
-      if(dist<1||moving)this.correction=null;
-    }
-    this.cameras.main.centerOn(this.state.x,this.state.y);
+    net.flushIfDue();
+    const decay=Math.exp(-delta/45);
+    this.visualOffset.x*=decay;this.visualOffset.y*=decay;
+    if(!canOccupy(this.state.x+this.visualOffset.x,this.state.y+this.visualOffset.y))this.visualOffset={x:0,y:0};
+    this.cameras.main.centerOn(this.state.x+this.visualOffset.x,this.state.y+this.visualOffset.y);
     this.renderPlayer();
     this.renderRemote(delta);
     this.renderEffects(time);
@@ -232,7 +240,7 @@ class ArenaScene extends Phaser.Scene {
     this.others.set(p.id,{target:p,current:{x:p.x,y:p.y,angle:p.angle},name});
   }
   private renderRemote(delta:number){
-    const g=this.remoteArt.clear(),alpha=Math.min(1,delta/85);
+    const g=this.remoteArt.clear(),alpha=1-Math.exp(-delta/40);
     for(const r of this.others.values()){
       const p=r.current,t=r.target;
       p.x+=(t.x-p.x)*alpha;p.y+=(t.y-p.y)*alpha;p.angle=t.angle;
@@ -244,7 +252,8 @@ class ArenaScene extends Phaser.Scene {
     }
   }
   private renderPlayer(){
-    const {x,y,angle}=this.state;
+    const {angle}=this.state;
+    const x=this.state.x+this.visualOffset.x,y=this.state.y+this.visualOffset.y;
     const g=this.avatar.clear();
     g.fillStyle(0x0a1014,0.36).fillCircle(x+3,y+5,ARENA.radius+6);
     g.lineStyle(2,0x70d1ad,0.27).strokeCircle(x,y,ARENA.radius+6);

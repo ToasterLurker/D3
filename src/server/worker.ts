@@ -5,8 +5,10 @@ import { createPlayer } from '../shared/simulation.ts';
 import type { PlayerState } from '../shared/simulation.ts';
 import { isInputFrame } from '../shared/protocol.ts';
 import type { InputFrame } from '../shared/protocol.ts';
+import { applyInputBatch, initialBudget, isInputBatch } from '../shared/prediction.ts';
+import type { TickBudget } from '../shared/prediction.ts';
 interface Env { WORLD:DurableObjectNamespace<GameWorld>; ASSETS:Fetcher }
-interface Connection { profile:Profile; room:string; position:PlayerState; seq:number; lastAt:number; previous:InputFrame|null; commandAt:number; ws:WebSocket }
+interface Connection { profile:Profile; room:string; position:PlayerState; seq:number; lastAt:number; previous:InputFrame|null; commandAt:number; mode?:'legacy'|'batch'; budget?:TickBudget; packets?:{at:number;credit:number}; ws:WebSocket }
 type Attachment=Omit<Connection,'ws'>;
 const json=(value:unknown,status=200,headers:Record<string,string>={})=>Response.json(value,{status,headers:{'Cache-Control':'no-store',...headers}});
 const token=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -15,7 +17,7 @@ export default {
   async fetch(req:Request,env:Env):Promise<Response>{
     const url=new URL(req.url);
     if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);
-    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:1});
+    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:1,version:'0.1.1'});
     if(!((url.pathname==='/api/session'&&req.method==='POST')||(url.pathname==='/api/socket'&&req.method==='GET'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')))return json({error:'Not found'},404);
     if(req.headers.get('Origin')!==url.origin)return json({error:'Origin rejected'},403);
     return env.WORLD.get(env.WORLD.idFromName('phase-one-world')).fetch(req);
@@ -113,16 +115,35 @@ export class GameWorld extends DurableObject<Env>{
     if(!a)return;
     const c=this.connected.get(a.profile.id);
     if(!c||c.ws!==ws)return;
-    if(typeof raw!=='string'||raw.length>2048){ws.close(1009,'Invalid message');return;}
+    if(typeof raw!=='string'||raw.length>4096){ws.close(1009,'Invalid message');return;}
     let m:Record<string,unknown>;
     try{m=JSON.parse(raw);if(!m||typeof m!=='object'||Array.isArray(m))return;}catch{return;}
+    if(m.type==='inputBatch'){
+      if(c.mode==='legacy'||m.room!==c.room||!isInputBatch(m.frames,c.seq))return;
+      const now=Date.now();
+      // Permit immediate direction changes, but cap abusive message rates.
+      const packet=c.packets??{at:now,credit:12};
+      const packetCredit=Math.min(12,packet.credit+Math.max(0,now-packet.at)*0.065);
+      if(packetCredit<1){ws.close(1008,'Input rate exceeded');return;}
+      c.packets={at:now,credit:packetCredit-1};
+      c.mode='batch';
+      const result=applyInputBatch(c.position,m.frames,c.budget??initialBudget(now),now);
+      c.position=result.state;c.budget=result.budget;
+      // Acknowledge every received tick, including ticks denied by the server speed budget.
+      c.seq=m.frames[m.frames.length-1].sequence;c.lastAt=now;this.attach(c);
+      for(const other of this.connected.values())if(other.room===c.room)this.send(other,{type:'position',player:this.presence(c),sequence:c.seq,room:c.room});
+      return;
+    }
     if(m.type==='input'){
+      // Retain compatibility for clients loaded before the movement update.
+      if(c.mode==='batch')return;
       if(!isInputFrame(m.frame)||m.frame.sequence<=c.seq)return;
       const now=Date.now();
       if(now-c.lastAt<35)return;
+      c.mode='legacy';
       c.position=moveAuthoritative(c.position,{...m.frame,moveX:c.previous?.moveX??0,moveY:c.previous?.moveY??0},now-c.lastAt);
       c.seq=m.frame.sequence;c.lastAt=now;c.previous=m.frame;this.attach(c);
-      for(const other of this.connected.values())if(other.room===c.room)this.send(other,{type:'position',player:this.presence(c),sequence:c.seq});
+      for(const other of this.connected.values())if(other.room===c.room)this.send(other,{type:'position',player:this.presence(c),sequence:c.seq,room:c.room});
       return;
     }
     const now=Date.now();if(now-c.commandAt<120)return;c.commandAt=now;this.attach(c);

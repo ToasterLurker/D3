@@ -43,8 +43,23 @@ try{
  await sleep(150);A.send('enter');await until(()=>A.world?.room===room&&B.world?.players.length===2,'late join');
  assert.equal(C.world.room,'hub');assert.equal(C.world.players.length,1);
  const frame={version:1,sequence:1,moveX:1,moveY:0,aimX:900,aimY:460,actions:0};
- A.send('input',{frame});await sleep(100);A.send('input',{frame:{...frame,sequence:2}});
- await until(()=>B.positions.some(x=>x.player.id===A.id&&x.player.x>700),'authoritative movement');
+ A.send('inputBatch',{room,frames:[frame,{...frame,sequence:2}]});
+ const forward=await until(()=>B.positions.find(x=>x.player.id===A.id&&x.sequence===2),'authoritative batch movement');
+ assert.ok(forward.player.x>700);
+ // Reversal must be applied on the new tick immediately, not one packet later.
+ A.send('inputBatch',{room,frames:[{...frame,sequence:3,moveX:-1}]});
+ const reversed=await until(()=>B.positions.find(x=>x.player.id===A.id&&x.sequence===3),'immediate reversal');
+ assert.ok(reversed.player.x<forward.player.x);
+ A.send('inputBatch',{room:'wrong-room',frames:[{...frame,sequence:4}]});
+ await sleep(100);assert.ok(!B.positions.some(x=>x.player.id===A.id&&x.sequence===4));
+ A.send('inputBatch',{room,frames:[{...frame,sequence:4,moveX:0}]});
+ const stopped=await until(()=>B.positions.find(x=>x.player.id===A.id&&x.sequence===4),'stop acknowledgement');
+ assert.equal(stopped.player.x,reversed.player.x);
+ // Legacy clients still work during deployment; movement modes cannot be mixed.
+ A.send('input',{frame:{...frame,sequence:5}});
+ B.send('input',{frame});await sleep(100);B.send('input',{frame:{...frame,sequence:2}});
+ await until(()=>A.positions.some(x=>x.player.id===B.id&&x.player.x>700),'legacy-client movement');
+ assert.ok(!B.positions.some(x=>x.player.id===A.id&&x.sequence===5));
  assert.equal(C.positions.length,0);
  A.ws.close();await until(()=>B.world?.party?.people.some(x=>x.id===A.id&&!x.online),'disconnect');
  const A2=await player(a);clients.push(A2);await until(()=>A2.world?.room===room,'rejoin instance');
@@ -52,5 +67,5 @@ try{
  await sleep(150);A2.send('enter');await until(()=>A2.world?.room===room,'reenter');
  await sleep(150);A2.send('close');await until(()=>B.world?.party?.closeVotes?.includes(A.id),'close vote');
  B.send('close');await until(()=>A2.world?.room==='hub'&&B.world?.room==='hub'&&!B.world.party.active,'close consensus');
- console.log('PASS: guest persistence, origin check, shared hub, direct invites, non-leader ready check, isolation, movement, reconnect, late entry, and close vote.');
+ console.log('PASS: guest persistence, origin check, shared hub, direct invites, non-leader ready check, isolation, immediate movement reversal/stop, legacy compatibility, reconnect, late entry, and close vote.');
 }finally{for(const p of clients){try{p.ws.close();}catch{}}if(emulator)await emulator.dispose();}

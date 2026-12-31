@@ -1,6 +1,7 @@
 import { HUB, PALETTE } from '../shared/multiplayer.ts';
 import type { WorldView, ServerMessage, Presence } from '../shared/multiplayer.ts';
 import type { InputFrame } from '../shared/protocol.ts';
+import { directionChanged, INPUT_SEND_MS, MAX_INPUT_BATCH } from '../shared/prediction.ts';
 export class Network {
   world:WorldView|null=null;
   onWorld:(world:WorldView,previous:WorldView|null)=>void=()=>{};
@@ -10,8 +11,15 @@ export class Network {
   private retry=1000;
   private stopped=false;
   private lastSent=0;
-  private signature='';
-  private moving=false;
+  private lastFrame:InputFrame|null=null;
+  private lastAim='';
+  private unsent:InputFrame[]=[];
+  private sentAt=new Map<number,number>();
+  private rtt:number|null=null;
+  private resetInput(){
+    this.lastFrame=null;this.lastAim='';this.lastSent=0;this.unsent=[];this.sentAt.clear();this.rtt=null;
+    document.getElementById('latency')!.textContent='—';
+  }
   private status(text:string,online=false){const e=document.getElementById('network-status')!;e.textContent=text;e.classList.toggle('online',online);}
   async connect(){
     this.status('Connecting…');
@@ -21,18 +29,30 @@ export class Network {
       await res.json();
       const ws=new WebSocket((location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/api/socket');
       this.ws=ws;
-      ws.onopen=()=>{this.retry=1000;this.signature='';this.lastSent=0;this.moving=false;};
+      ws.onopen=()=>{this.retry=1000;this.resetInput();};
       ws.onmessage=e=>{
         let m:ServerMessage;try{m=JSON.parse(e.data);}catch{return;}
         if(m.type==='world'){
-          const previous=this.world;this.world=m;this.status('Online',true);
+          const previous=this.world;this.world=m;if(!previous||previous.room!==m.room)this.resetInput();this.status('Online',true);
           this.onWorld(m,previous);this.render();
-        }else if(m.type==='position'){this.onPosition(m.player,m.sequence);}
+        }else if(m.type==='position'){
+          if(m.room&&m.room!==this.world?.room)return;
+          if(m.player.id===this.world?.self.id){
+            const sent=this.sentAt.get(m.sequence);
+            if(sent!==undefined){
+              const sample=performance.now()-sent;
+              this.rtt=this.rtt===null?sample:this.rtt*0.75+sample*0.25;
+              document.getElementById('latency')!.textContent=Math.round(this.rtt)+' ms';
+            }
+            for(const seq of this.sentAt.keys())if(seq<=m.sequence)this.sentAt.delete(seq);
+          }
+          this.onPosition(m.player,m.sequence);
+        }
         else if(m.type==='notice')this.notice(m.text);
       };
       ws.onclose=e=>{
         if(this.ws!==ws)return;
-        this.world=null;this.onDisconnect();this.render();
+        this.world=null;this.resetInput();this.onDisconnect();this.render();
         if(e.code===4001){this.stopped=true;this.status('Session moved');this.notice('This guest is open in another tab. Click Reconnect to take over.');}
         else{this.status('Reconnecting…');this.schedule();}
       };
@@ -43,13 +63,29 @@ export class Network {
   command(type:string,data:Record<string,unknown>={}){
     if(this.ws?.readyState===WebSocket.OPEN)this.ws.send(JSON.stringify({type,...data}));
   }
-  input(frame:InputFrame){
-    if(!this.world||this.ws?.readyState!==WebSocket.OPEN)return;
-    const now=performance.now(),moving=Math.hypot(frame.moveX,frame.moveY)>0.01;
-    const signature=[Math.round(frame.moveX*100),Math.round(frame.moveY*100),Math.round(frame.aimX/12),Math.round(frame.aimY/12)].join(',');
-    if(now-this.lastSent<67||(!moving&&!this.moving&&signature===this.signature))return;
-    this.moving=moving;this.signature=signature;this.lastSent=now;
-    this.command('input',{frame});
+  input(frame:InputFrame):boolean{
+    if(!this.world||this.ws?.readyState!==WebSocket.OPEN)return false;
+    const moving=Math.hypot(frame.moveX,frame.moveY)>0.01;
+    const changed=directionChanged(this.lastFrame,frame);
+    const aim=[Math.round(frame.aimX/12),Math.round(frame.aimY/12)].join(',');
+    this.lastFrame=frame;
+    if(!moving&&!changed&&aim===this.lastAim){this.flushIfDue();return false;}
+    this.lastAim=aim;
+    this.unsent.push(frame);
+    if(changed||this.unsent.length>=MAX_INPUT_BATCH)this.flush();
+    else this.flushIfDue();
+    return true;
+  }
+  flushIfDue(){
+    if(this.unsent.length&&performance.now()-this.lastSent>=INPUT_SEND_MS)this.flush();
+  }
+  private flush(){
+    if(!this.world||this.ws?.readyState!==WebSocket.OPEN||!this.unsent.length)return;
+    const frames=this.unsent.splice(0,MAX_INPUT_BATCH);
+    this.lastSent=performance.now();
+    this.sentAt.set(frames[frames.length-1].sequence,this.lastSent);
+    if(this.sentAt.size>180)this.sentAt.delete(this.sentAt.keys().next().value!);
+    this.command('inputBatch',{room:this.world.room,frames});
   }
   private notice(text:string){document.getElementById('world-notice')!.textContent=text;}
   render(){
