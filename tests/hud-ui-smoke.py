@@ -58,6 +58,15 @@ with sync_playwright() as pw:
         assert page.locator(".gear-ghost strong").inner_text()==page.locator(".gear-mainHand strong").inner_text()
         assert page.locator(".gear-ghost .gear-slot-icon").inner_text()==page.locator(".gear-mainHand .gear-slot-icon").inner_text()
         page.locator(".inventory-header button").click()
+        page.locator("#nav-skills").click()
+        page.locator(".class-dialog").wait_for(state="visible")
+        assert page.locator(".class-node").count()==11
+        assert "0 / 0" in page.locator(".class-points").inner_text()
+        assert page.locator(".class-slots select").count()==4
+        page.get_by_label("Subclass",exact=True).select_option("elemental")
+        page.get_by_role("button",name="Lightning · 0").click()
+        assert page.get_by_role("button",name="Lightning Bolt, active, rank 0 of 3").is_visible()
+        page.locator(".class-header button").click()
         page.locator("#nav-party").click()
         assert page.locator("#party-panel").is_visible()
         assert page.get_by_role("button",name="Open solo rift").is_visible()

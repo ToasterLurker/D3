@@ -1,12 +1,13 @@
+import { validateClassBuild, SANDBOX_SKILL_POINTS, classBonus } from '../shared/class-skills.ts';
 import { normalizeFeedback, nextFeedbackRate } from '../shared/feedback.ts';
 import type { FeedbackRecord, FeedbackRate } from '../shared/feedback.ts';
 import { canReviewFeedback } from './feedback-access.ts';
-import { progressionOf, gainXP, allocatePoints } from '../shared/progression.ts';
-import { newInventory, gearLoadout, addItem, moveItem, equipItem, unequipItem, arrange, purchaseTab, sell, salvage, repair, applyDeathWear, socketGem, unsocketGem, combineGems, shopOffers, buy, refreshShop, SLOTS } from '../shared/inventory.ts';
+import { progressionOf, gainXP, allocatePoints, abilityPoints } from '../shared/progression.ts';
+import { newInventory, gearLoadout, sandboxLoadout, addItem, moveItem, equipItem, unequipItem, arrange, purchaseTab, sell, salvage, repair, applyDeathWear, socketGem, unsocketGem, combineGems, shopOffers, buy, refreshShop, SLOTS } from '../shared/inventory.ts';
 import type { Inventory } from '../shared/inventory.ts';
 import { newLootState, collectLoot, LOOT_RULES } from '../shared/loot.ts';
 import { segmentClear } from '../shared/combat.ts';
-import { maxHealth, maxResource } from '../shared/combat-data.ts';
+import { loadoutHealth, maxResource } from '../shared/combat-data.ts';
 import { DEFAULT_RIFT_OPTIONS, initialUnlocks, validRiftOptions, canOpenRift, unlockNext } from '../shared/rift-run.ts';
 import type { RiftUnlocks } from '../shared/rift-run.ts';
 import { nearStation } from '../shared/hub.ts';
@@ -31,7 +32,7 @@ interface Env { WORLD:DurableObjectNamespace<GameWorld>; ASSETS:Fetcher }
 interface Connection { profile:Profile; room:string; position:PlayerState; seq:number; lastAt:number; previous:InputFrame|null; commandAt:number; loadout?:Loadout; mode?:'legacy'|'batch'; budget?:TickBudget; packets?:{at:number;credit:number}; ws:WebSocket }
 type Attachment=Omit<Connection,'ws'>;
 const json=(value:unknown,status=200,headers:Record<string,string>={})=>Response.json(value,{status,headers:{'Cache-Control':'no-store',...headers}});
-const BUILD_VERSION='0.5.4';
+const BUILD_VERSION='0.5.5';
 const FEEDBACK_PREFIX='feedback:entry:';
 const FEEDBACK_BODY_LIMIT=16384;
 async function readFeedbackBody(req:Request):Promise<unknown>{
@@ -108,12 +109,13 @@ export class GameWorld extends DurableObject<Env>{
     const entry=(await this.getBattle(c.room,true))!;
     const map=riftGeometry(entry.battle.rift);
     if(fresh||!canOccupy(c.position.x,c.position.y,ARENA.radius,map))c.position=createPlayer(map);
-    const inv=entry.battle.loot?await this.inventory(c.profile.id):undefined;
-    if(inv&&entry.battle.loot)(entry.battle.loot.levels??={})[c.profile.id]=progressionOf(inv).level;
-    const p=addCombatant(entry.battle,c.profile.id,inv?gearLoadout(inv,c.loadout?.kit??DEFAULT_LOADOUT.kit):c.loadout??DEFAULT_LOADOUT);
-    if(inv){const l=gearLoadout(inv,p.loadout.kit);p.loadout=l;p.maxHp=maxHealth(l.stats);p.hp=Math.min(p.hp,p.maxHp);p.maxResource=maxResource(l);p.resource=Math.min(p.resource,p.maxResource);}
-    if(!c.position.dodge)c.position=combatPosition(c.position,p.loadout.stats.dex,blockMask(p.loadout));
-    c.position.blockMask=blockMask(p.loadout);c.position.blocking=false;p.blocking=false;c.position.moveFactor=movementFactor(p.statuses,entry.battle.time);
+    const inv=await this.inventory(c.profile.id),old=entry.battle.players[c.profile.id],base=c.loadout??DEFAULT_LOADOUT;
+    if(entry.battle.loot)(entry.battle.loot.levels??={})[c.profile.id]=progressionOf(inv).level;
+    const l=entry.battle.loot?gearLoadout(old?{...inv,classBuild:old.loadout.classBuild}:inv,old?.loadout.kit??base.kit):old?.loadout??sandboxLoadout(inv,base);
+    const p=addCombatant(entry.battle,c.profile.id,l);
+    p.loadout=l;p.maxHp=loadoutHealth(l);p.hp=Math.min(p.hp,p.maxHp);p.maxResource=maxResource(l);p.resource=Math.min(p.resource,p.maxResource);
+    if(!c.position.dodge)c.position=combatPosition(c.position,p.loadout.stats.dex,blockMask(p.loadout),classBonus(p.loadout,'dodgeCooldown'));
+    c.position.blockMask=blockMask(p.loadout);c.position.blocking=false;p.blocking=false;c.position.moveFactor=movementFactor(p.statuses,entry.battle.time)*(1+classBonus(p.loadout,'move'));
     c.position.stunned=(p.stunUntil??0)>entry.battle.time;c.position.rooted=(p.rootUntil??0)>entry.battle.time;
     c.position.downed=p.hp<=0;p.interact=false;p.actions=0;p.channel=undefined;p.volley=undefined;p.guardUntil=0;
     this.attach(c);
@@ -130,11 +132,11 @@ export class GameWorld extends DurableObject<Env>{
     const updates=await this.ctx.storage.transaction(async txn=>{
       const result:Record<string,Inventory>={};
       for(const id of ids){const key='inventory:'+id,inv=await txn.get<Inventory>(key)??newInventory(id);inv.gold+=event.gold[id]??0;inv.progression=gainXP(progressionOf(inv),event.xp[id]??0);(event.state.levels??={})[id]=inv.progression.level;if(event.wear[id])applyDeathWear(inv,event.wear[id]);await txn.put(key,inv);result[id]=inv;}
-      const players={...b.players};for(const id of Object.keys(event.wear)){const p=b.players[id];if(p){const l=gearLoadout(result[id],p.loadout.kit),maxHp=maxHealth(l.stats),maxRes=maxResource(l);players[id]={...p,loadout:l,maxHp,hp:Math.min(p.hp,maxHp),maxResource:maxRes,resource:Math.min(p.resource,maxRes)};}}
+      const players={...b.players};for(const id of Object.keys(event.wear)){const p=b.players[id];if(p){const l=gearLoadout({...result[id],classBuild:p.loadout.classBuild},p.loadout.kit),maxHp=loadoutHealth(l),maxRes=maxResource(l);players[id]={...p,loadout:l,maxHp,hp:Math.min(p.hp,maxHp),maxResource:maxRes,resource:Math.min(p.resource,maxRes)};}}
       await txn.put('battle:'+room,{...b,players,loot:event.state});return result;
     });
     b.loot=event.state;entry.savedAt=Date.now();
-    for(const id of ids){const c=this.connected.get(id),p=b.players[id];if(event.wear[id]&&p){p.loadout=gearLoadout(updates[id],p.loadout.kit);p.maxHp=maxHealth(p.loadout.stats);p.hp=Math.min(p.hp,p.maxHp);p.maxResource=maxResource(p.loadout);p.resource=Math.min(p.resource,p.maxResource);if(c)c.position.blockMask=blockMask(p.loadout);}
+    for(const id of ids){const c=this.connected.get(id),p=b.players[id];if(event.wear[id]&&p){p.loadout=gearLoadout({...updates[id],classBuild:p.loadout.classBuild},p.loadout.kit);p.maxHp=loadoutHealth(p.loadout);p.hp=Math.min(p.hp,p.maxHp);p.maxResource=maxResource(p.loadout);p.resource=Math.min(p.resource,p.maxResource);if(c)c.position.blockMask=blockMask(p.loadout);}
       if(c)await this.sendInventory(c);
     }
   }
@@ -148,6 +150,12 @@ export class GameWorld extends DurableObject<Env>{
       if((action==='tab'||(action==='arrange'&&zone==='stash')||(action==='move'&&(zone==='stash'||inv.items[item]?.location.zone==='stash')))&&(!hub||!nearStation(c.position,'stash')))throw Error('Move closer to the stash chest.');
       if(!hub&&item&&inv.items[item]?.location.zone!=='bag')throw Error('Only bag items can be moved in a rift.');
       switch(action){
+        case 'classBuild':{
+          if(m.mode!==inv.mode)throw Error('Build mode changed; reopen the skill tree.');
+          const build=validateClassBuild(m.build,inv.mode==='sandbox'?SANDBOX_SKILL_POINTS:abilityPoints(progressionOf(inv).level));
+          if(inv.mode==='sandbox')inv.sandboxClassBuild=build;else inv.classBuild=build;
+          break;
+        }
         case 'allocate':inv.progression=allocatePoints(progressionOf(inv),m.allocated);break;
         case 'mode':if(m.mode!=='sandbox'&&m.mode!=='equipment')throw Error('Invalid mode.');inv.mode=m.mode;break;
         case 'move':moveItem(inv,item,zone,typeof m.x==='number'?m.x:undefined,typeof m.y==='number'?m.y:undefined,tab);break;

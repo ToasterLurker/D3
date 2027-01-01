@@ -36,6 +36,12 @@
                   <button id="skill-0" data-action="1"><kbd>LMB</kbd><span class="skill-name">Primary</span><small class="skill-state">Ready</small></button>
                   <button id="skill-1" data-action="2"><kbd>RMB</kbd><span class="skill-name">Secondary</span><small class="skill-state">Ready</small></button>
                 </div>
+                <div class="hotbar class-hotbar">
+                  <button id="skill-2" data-action="8"><kbd>1</kbd><span class="skill-name">Unassigned</span><small class="skill-state">—</small></button>
+                  <button id="skill-3" data-action="16"><kbd>2</kbd><span class="skill-name">Unassigned</span><small class="skill-state">—</small></button>
+                  <button id="skill-4" data-action="32"><kbd>3</kbd><span class="skill-name">Unassigned</span><small class="skill-state">—</small></button>
+                  <button id="skill-5" data-action="64"><kbd>4</kbd><span class="skill-name">Unassigned</span><small class="skill-state">—</small></button>
+                </div>
                 <div class="utility-bar">
                   <button data-action="4"><kbd>Space</kbd> Dodge <small id="dodge-state">—</small></button>
                   <button data-action="256"><kbd>Q</kbd> Potion <small id="potion-state">Ready</small></button>
@@ -46,6 +52,7 @@
               <div id="hud-progress" hidden><span id="hud-level">Level 1</span><progress id="hud-xp" aria-label="Experience progress" value="0" max="100"></progress></div>
               <nav id="hud-nav" aria-label="Game menus">
                 <button id="nav-inventory" type="button" title="Inventory & equipment (I)" aria-label="Inventory and equipment"><span class="nav-icon">▣</span><span>Inventory</span></button>
+                <button id="nav-skills" type="button" title="Class skill tree (K)" aria-label="Skill tree"><span class="nav-icon">✦</span><span>Skills</span></button>
                 <button id="nav-party" type="button" title="Party and rifts" aria-label="Party and rifts"><span class="nav-icon">◇</span><span>Party / Rift</span><i id="party-alert" hidden></i></button>
                 <button id="nav-settings" type="button" title="Character, controls and settings" aria-label="Settings"><span class="nav-icon">⚙</span><span>Settings</span></button>
               </nav>
@@ -86,9 +93,10 @@
           <div class="control"><span>Ranger reload</span><kbd>R</kbd></div>
           <div class="control"><span>Interact / revive</span><kbd>E</kbd></div>
           <div class="control"><span>Inventory</span><kbd>I</kbd></div>
+          <div class="control"><span>Class abilities / skill tree</span><kbd>1–4 / K</kbd></div>
         </details>
         <details class="menu-details"><summary>Developer information</summary>
-          <div class="metric"><span>Version</span><strong id="version">v0.5.4</strong></div>
+          <div class="metric"><span>Version</span><strong id="version">v0.5.5</strong></div>
           <div class="metric"><span>Ping</span><strong id="latency">—</strong></div>
           <div class="metric"><span>Frame rate</span><strong id="fps">— FPS</strong></div>
           <div class="metric"><span>Tick rate</span><strong>60 Hz</strong></div>

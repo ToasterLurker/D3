@@ -20,7 +20,7 @@ export interface PlayerState {
 export function createPlayer(arena:ArenaGeometry=ARENA): PlayerState {
   return { ...arena.spawn, angle: 0 };
 }
-export function combatPosition(p:PlayerState,dex:number,blockMask=0):PlayerState{return {...p,downed:false,blockMask,blocking:false,moveFactor:1,stunned:false,rooted:false,dodge:{charges:dodgeCharges(dex),max:dodgeCharges(dex),recharge:0,rechargeTicks:Math.round(dodgeRecharge(dex)*60/1000),ticks:0,dx:0,dy:0,pressed:false}};}
+export function combatPosition(p:PlayerState,dex:number,blockMask=0,rechargeBonus=0):PlayerState{return {...p,downed:false,blockMask,blocking:false,moveFactor:1,stunned:false,rooted:false,dodge:{charges:dodgeCharges(dex),max:dodgeCharges(dex),recharge:0,rechargeTicks:Math.round(dodgeRecharge(dex)*Math.max(.4,1-rechargeBonus)*60/1000),ticks:0,dx:0,dy:0,pressed:false}};}
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 export function circleOverlapsRect(x: number, y: number, r: number, rect: Rect): boolean {
   const cx = clamp(x, rect.x, rect.x + rect.width);

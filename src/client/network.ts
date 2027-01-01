@@ -1,8 +1,9 @@
+import { ClassPanel } from './class-ui.ts';
 import { setupFeedback } from './feedback-ui.ts';
 import { progressionOf, xpToNext, availablePoints } from '../shared/progression.ts';
 import type { Progression } from '../shared/progression.ts';
 import { updatePools, hubPools } from './resource-hud.ts';
-import { gearLoadout } from '../shared/inventory.ts';
+import { gearLoadout, sandboxLoadout } from '../shared/inventory.ts';
 import type { Inventory } from '../shared/inventory.ts';
 import { audio } from './audio.ts';
 import { InventoryPanel } from './inventory-ui.ts';
@@ -29,7 +30,8 @@ export class Network {
   private noticeTimer:ReturnType<typeof setTimeout>|undefined;
   private menuDialog=document.getElementById('world-menu') as HTMLDialogElement;
   constructor(){
-    document.getElementById('nav-inventory')!.addEventListener('click',()=>{audio.ui('click');this.closeMenu();this.inventoryPanel.toggle();});
+    document.getElementById('nav-inventory')!.addEventListener('click',()=>{audio.ui('click');this.closeMenu();this.classPanel.close();this.inventoryPanel.toggle();});
+    document.getElementById('nav-skills')!.addEventListener('click',()=>{audio.ui('click');this.closeMenu();this.inventoryPanel.close();this.classPanel.toggle();});
     document.getElementById('nav-party')!.addEventListener('click',()=>this.openMenu('party'));
     document.getElementById('nav-settings')!.addEventListener('click',()=>this.openMenu('settings'));
     document.getElementById('menu-close')!.addEventListener('click',()=>this.closeMenu());
@@ -38,7 +40,7 @@ export class Network {
     this.refreshHubPools();
   }
   openMenu(menu:'party'|'settings'){
-    audio.ui('click');this.inventoryPanel.close();this.menu=menu;this.applyMenu();
+    audio.ui('click');this.inventoryPanel.close();this.classPanel.close();this.menu=menu;this.applyMenu();
     if(!this.menuDialog.open)this.menuDialog.showModal();
   }
   closeMenu(){if(this.menuDialog.open)this.menuDialog.close();}
@@ -52,9 +54,10 @@ export class Network {
   }
   private refreshHubPools(){
     if(this.world&&this.world.room!==HUB)return;
-    const sandbox=this.world?.loadout??DEFAULT_LOADOUT,loadout=this.inventory?.mode==='equipment'?gearLoadout(this.inventory,sandbox.kit):sandbox;
+    const sandbox=this.world?.loadout??DEFAULT_LOADOUT,loadout=this.inventory?.mode==='equipment'?gearLoadout(this.inventory,sandbox.kit):this.inventory?sandboxLoadout(this.inventory,sandbox):sandbox;
     const p=hubPools(loadout);updatePools(loadout.kit,p.hp,p.maxHp,p.resource,p.maxResource);
   }
+  classPanel=new ClassPanel(m=>this.command('inventory',m));
   inventoryPanel=new InventoryPanel(m=>this.command('inventory',m));
   onWorld:(world:WorldView,previous:WorldView|null)=>void=()=>{};
   onPosition:(player:Presence,sequence:number)=>void=()=>{};
@@ -87,7 +90,7 @@ export class Network {
         let m:ServerMessage;try{m=JSON.parse(e.data);}catch{return;}
         if(m.type==='world'){
           const previous=this.world;this.world=m;if(!previous||previous.room!==m.room)this.resetInput();this.status('Online',true);
-          this.onWorld(m,previous);if(previous&&previous.room!==m.room){this.closeMenu();this.inventoryPanel.close();}this.refreshHubPools();this.inventoryPanel.location(m.room===HUB,m.loadout?.kit??DEFAULT_LOADOUT.kit);this.render();
+          this.onWorld(m,previous);if(previous&&previous.room!==m.room){this.closeMenu();this.inventoryPanel.close();this.classPanel.close();}this.refreshHubPools();this.inventoryPanel.location(m.room===HUB,m.loadout?.kit??DEFAULT_LOADOUT.kit);this.classPanel.location(m.room===HUB,m.loadout?.kit??DEFAULT_LOADOUT.kit);this.render();
         }else if(m.type==='position'){
           if(m.room&&m.room!==this.world?.room)return;
           if(m.player.id===this.world?.self.id){
@@ -102,12 +105,12 @@ export class Network {
           this.onPosition(m.player,m.sequence);
         }
         else if(m.type==='combat'&&m.room===this.world?.room)this.onCombat(m);
-        else if(m.type==='inventory'){this.inventory=m.inventory;this.refreshHubPools();const p=progressionOf(m.inventory);if(this.progression&&p.level>this.progression.level){this.levelUp(p.level);audio.ui('level');}this.progression=p;this.updateProgress();const items=Object.keys(m.inventory.items);if(this.previousGold!==null){if(items.some(id=>!this.previousItems.has(id)))audio.ui('pickup');else if(m.inventory.gold>this.previousGold)audio.ui('gold');}this.previousGold=m.inventory.gold;this.previousItems=new Set(items);this.inventoryPanel.update(m.inventory,m.offers,this.world?.room===HUB,this.world?.loadout?.kit??DEFAULT_LOADOUT.kit);}
-        else if(m.type==='notice'){this.notice(m.text);this.inventoryPanel.notice(m.text);}
+        else if(m.type==='inventory'){this.inventory=m.inventory;this.refreshHubPools();const p=progressionOf(m.inventory);if(this.progression&&p.level>this.progression.level){this.levelUp(p.level);audio.ui('level');}this.progression=p;this.updateProgress();const items=Object.keys(m.inventory.items);if(this.previousGold!==null){if(items.some(id=>!this.previousItems.has(id)))audio.ui('pickup');else if(m.inventory.gold>this.previousGold)audio.ui('gold');}this.previousGold=m.inventory.gold;this.previousItems=new Set(items);this.inventoryPanel.update(m.inventory,m.offers,this.world?.room===HUB,this.world?.loadout?.kit??DEFAULT_LOADOUT.kit);this.classPanel.update(m.inventory,this.world?.room===HUB,this.world?.loadout?.kit??DEFAULT_LOADOUT.kit);}
+        else if(m.type==='notice'){this.notice(m.text);this.inventoryPanel.notice(m.text);this.classPanel.notice(m.text);}
       };
       ws.onclose=e=>{
         if(this.ws!==ws)return;
-        this.world=null;this.inventory=null;this.progression=null;this.refreshHubPools();document.getElementById('hud-progress')!.hidden=true;this.previousGold=null;this.previousItems.clear();this.inventoryPanel.close();this.resetInput();this.onDisconnect();this.render();
+        this.world=null;this.inventory=null;this.progression=null;this.refreshHubPools();document.getElementById('hud-progress')!.hidden=true;this.previousGold=null;this.previousItems.clear();this.inventoryPanel.close();this.classPanel.close();this.resetInput();this.onDisconnect();this.render();
         if(e.code===4001){this.stopped=true;this.status('Session moved');this.notice('This guest is open in another tab. Click Reconnect to take over.');}
         else{this.status('Reconnecting…');this.schedule();}
       };
@@ -172,7 +175,7 @@ export class Network {
         const label=el('label',title);const select=document.createElement('select');
         select.setAttribute('aria-label',title);for(const item of values){const o=document.createElement('option');o.value=item;o.textContent=item==='none'?'Empty':item==='greatsword'?'Two-handed sword':item==='sword'?'One-handed sword':item[0].toUpperCase()+item.slice(1);select.append(o);}select.value=value;label.append(select);return {label,select};
       };
-      const main=field('Main hand',WEAPONS,l.mainHand),off=field('Off hand',[...ONE_HANDED,'none'],l.offHand??'none'),kit=field('Playstyle',KITS,l.kit);
+      const main=field('Main hand',WEAPONS,l.mainHand),off=field('Off hand',[...ONE_HANDED,'none'],l.offHand??'none'),kit=field('Playstyle (without a saved skill build)',KITS,l.kit);
       const mainElement=field('Main element',ELEMENTS,l.mainElement??'arcane'),offElement=field('Off element',ELEMENTS,l.offElement??'arcane');
       const chance=(title:string,value:number)=>{const label=el('label',title),input=document.createElement('input');input.type='number';input.min='0';input.max='100';input.step='1';input.value=String(Math.round(value*100));input.setAttribute('aria-label',title);label.append(input);return {label,input};};
       const mainChance=chance('Main status %',l.mainStatusChance??0),offChance=chance('Off status %',l.offStatusChance??0);

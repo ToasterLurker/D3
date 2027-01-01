@@ -1,7 +1,7 @@
 import { gearLoadout, equipped, isGem } from './inventory.ts';
 import type { Inventory, OwnedItem } from './inventory.ts';
 import { allowedSlots, occupiesBothHands, itemActive } from './items.ts';
-import { abilities, abilityCooldown, maxHealth, maxResource, dodgeCharges, dodgeRecharge } from './combat-data.ts';
+import { abilities, abilityCooldown, loadoutHealth, maxResource, dodgeCharges, dodgeRecharge } from './combat-data.ts';
 import type { Kit, Loadout } from './combat-data.ts';
 import { DEFENSE_TYPES, defenseReduction, statusImmune } from './defense.ts';
 import type { EquipSlot } from './item-data.ts';
@@ -10,7 +10,7 @@ export interface ComparisonStat {label:string;value:number;unit?:string;lowerBet
 export function equipmentStats(l:Loadout):ComparisonStat[]{
  const stats:ComparisonStat[]=[
   {label:'STR',value:l.stats.str},{label:'DEX',value:l.stats.dex},{label:'INT',value:l.stats.int},
-  {label:'Max health',value:maxHealth(l.stats)},{label:'Max resource',value:maxResource(l)},
+  {label:'Max health',value:loadoutHealth(l)},{label:'Max resource',value:maxResource(l)},
   {label:'Dodge charges',value:dodgeCharges(l.stats.dex)},{label:'Dodge recharge',value:dodgeRecharge(l.stats.dex)/1000,unit:'s',lowerBetter:true},
  ];
  for(const type of DEFENSE_TYPES){

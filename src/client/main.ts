@@ -26,7 +26,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.5.4';
+const BUILD_VERSION = '0.5.5';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -72,9 +72,10 @@ class ArenaScene extends Phaser.Scene {
     $('rift-portal').addEventListener('click',()=>net.command('portal'));
     const keyboard = this.input.keyboard!;
     this.keys = keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,Q,R,E',false) as Record<string, Phaser.Input.Keyboard.Key>;
-    const actionKeys:Record<string,number>={Space:Action.Dodge,KeyQ:Action.Potion,KeyR:Action.Reload,KeyE:Action.Interact};
+    const actionKeys:Record<string,number>={Space:Action.Dodge,KeyQ:Action.Potion,KeyR:Action.Reload,KeyE:Action.Interact,Digit1:Action.Ability1,Digit2:Action.Ability2,Digit3:Action.Ability3,Digit4:Action.Ability4};
     window.addEventListener('keydown',e=>{
-      if(e.code==='KeyI'&&!e.repeat&&!['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName??'')){e.preventDefault();net.closeMenu();net.inventoryPanel.toggle();return;}
+      if(e.code==='KeyI'&&!e.repeat&&!['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName??'')){e.preventDefault();net.closeMenu();net.classPanel.close();net.inventoryPanel.toggle();return;}
+      if(e.code==='KeyK'&&!e.repeat&&!['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName??'')){e.preventDefault();net.closeMenu();net.inventoryPanel.close();net.classPanel.toggle();return;}
       if(document.querySelector('dialog[open]')||['INPUT','SELECT','TEXTAREA','BUTTON'].includes(document.activeElement?.tagName??'')||!actionKeys[e.code])return;
       if(net.world?.room!=='hub'||e.code==='KeyE'){e.preventDefault();if(!e.repeat)this.actionPulse|=actionKeys[e.code];}
     });

@@ -1,4 +1,4 @@
-import { maxHealth, maxResource, resourceName } from '../shared/combat-data.ts';
+import { loadoutHealth, maxResource, resourceName } from '../shared/combat-data.ts';
 import type { Kit, Loadout } from '../shared/combat-data.ts';
 export const RESOURCE_COLORS:Record<Kit,{light:string;dark:string;glow:string}>={
  warrior:{light:'#eeab56',dark:'#a34424',glow:'#f2a057'},
@@ -7,7 +7,7 @@ export const RESOURCE_COLORS:Record<Kit,{light:string;dark:string;glow:string}>=
  arcane:{light:'#cf9afd',dark:'#6835a6',glow:'#b689ff'}
 };
 export function poolRatio(value:number,max:number){return max>0&&Number.isFinite(value)&&Number.isFinite(max)?Math.max(0,Math.min(100,100*value/max)):0;}
-export function hubPools(loadout:Loadout){const hp=maxHealth(loadout.stats),resource=maxResource(loadout);return {hp,maxHp:hp,resource:loadout.kit==='warrior'?0:resource,maxResource:resource};}
+export function hubPools(loadout:Loadout){const hp=loadoutHealth(loadout),resource=maxResource(loadout);return {hp,maxHp:hp,resource:loadout.kit==='warrior'?0:resource,maxResource:resource};}
 export function updatePools(kit:Kit,hp:number,maxHp:number,resource:number,maxRes:number){
  const node=(id:string)=>document.getElementById(id)!;
  const update=(id:string,value:number,max:number,round:(n:number)=>number)=>{

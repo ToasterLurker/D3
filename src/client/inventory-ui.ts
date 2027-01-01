@@ -121,7 +121,7 @@ export class InventoryPanel {
   const recalc=()=>{const values=Object.values(inputs).map(i=>Number(i.value)),valid=values.every(v=>Number.isInteger(v)&&v>=0),remaining=attributePoints(p.level)-values.reduce((a,b)=>a+b,0);available.textContent=valid?'Unspent: '+remaining:'Enter whole, nonnegative values.';apply.disabled=!this.hub||!valid||remaining<0;};
   for(const a of ['str','dex','int'] as const){const lab=el('label',a.toUpperCase());const input=document.createElement('input');input.type='number';input.min='0';input.max=String(attributePoints(p.level));input.step='1';input.value=String(p.allocated[a]);input.disabled=!this.hub;input.setAttribute('aria-label',a.toUpperCase()+' allocated points');input.oninput=recalc;inputs[a]=input;lab.append(input);row.append(lab);}
   const refund=button('Refund all',()=>{for(const input of Object.values(inputs))input.value='0';recalc();});refund.disabled=!this.hub;
-  row.append(refund,apply,available);recalc();root.append(row,el('small',this.hub?'Set your allocated points and apply. Free reallocation in the hub. Ability points are reserved for the skill trees.':'Earn XP in equipment rifts; allocate points in the hub.'));
+  row.append(refund,apply,available);recalc();root.append(row,el('small',this.hub?'Set your allocated points and apply. Free reallocation in the hub. Spend ability points in Skills.':'Earn XP in equipment rifts; allocate points in the hub.'));
   return root;
  }
  private details(root:HTMLElement,inv:Inventory,o:Owned,stats:ReturnType<typeof gearLoadout>['stats'],preview=false){

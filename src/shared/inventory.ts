@@ -1,3 +1,5 @@
+import { withClassBuild } from './class-skills.ts';
+import type { ClassBuild } from './class-skills.ts';
 import { newProgression, progressionOf } from './progression.ts';
 import type { Progression } from './progression.ts';
 import { ITEM_SUBTYPES, RARITIES, RARITY_AFFIXES } from './item-data.ts';
@@ -17,7 +19,7 @@ export const isGem=(i:OwnedItem):i is Gem=>i.kind==='gem';
 export type Location={zone:'bag'|'stash';x:number;y:number;tab?:number}|{zone:'equipped';slot:EquipSlot}|{zone:'socket';host:string;index:number}|{zone:'recovery'};
 export interface Owned {item:OwnedItem;location:Location}
 export interface Inventory {
- version:1;progression?:Progression;mode:'sandbox'|'equipment';items:Record<string,Owned>;
+ version:1;progression?:Progression;classBuild?:ClassBuild;sandboxClassBuild?:ClassBuild;mode:'sandbox'|'equipment';items:Record<string,Owned>;
  gold:number;materials:number;keys:number;tabs:number;shopCycle:number;shopLevel?:number;bought:string[];
 }
 export const hashSeed=(value:string)=>{let n=2166136261;for(const c of value)n=Math.imul(n^c.charCodeAt(0),16777619);return n>>>0;};
@@ -169,5 +171,7 @@ export function gearLoadout(inv:Inventory,kit:Kit):Loadout{
  const main=hand('mainHand',0),mainItem=equipped(inv,'mainHand')?.item;
  const off=mainItem&&!isGem(mainItem)&&occupiesBothHands(mainItem)?hand('mainHand',1):hand('offHand',1);
  const visible=(slot:EquipSlot)=>{const o=equipped(inv,slot);return !!o&&!isGem(o.item)&&itemActive(o.item);};
- return {kit,stats,defenses,mainHand:main?.weapon??'sword',offHand:mainItem&&!isGem(mainItem)&&occupiesBothHands(mainItem)?null:(off?.weapon as Loadout['offHand']??null),gear:{hands:[main,off],helmet:visible('helmet'),armor:visible('armor'),amulet:visible('amulet')}};
+ return withClassBuild({kit,stats,defenses,mainHand:main?.weapon??'sword',offHand:mainItem&&!isGem(mainItem)&&occupiesBothHands(mainItem)?null:(off?.weapon as Loadout['offHand']??null),gear:{hands:[main,off],helmet:visible('helmet'),armor:visible('armor'),amulet:visible('amulet')}},inv.classBuild);
 }
+
+export const sandboxLoadout=(inv:Inventory,l:Loadout)=>withClassBuild(l,inv.sandboxClassBuild);

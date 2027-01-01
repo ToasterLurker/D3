@@ -212,6 +212,7 @@ export class CombatVisual{
   for(const d of v.loot??[]){const k=d.x+':'+d.y,i=piles.get(k)??0;piles.set(k,i+1);const x=d.x+Math.cos(i*2.4)*Math.min(18,i*9),y=d.y+Math.sin(i*2.4)*Math.min(18,i*9),t=d.item.kind==='gem'?0xf5d98f:lootColors[d.item.rarity];g.fillStyle(t,.12).fillCircle(x,y,17);g.lineStyle(2,t,.95).strokeCircle(x,y,9);g.fillStyle(t,.92).fillPoints(polygon(x,y,6,4,Math.PI/4),true);g.lineStyle(1,t,.7).lineBetween(x,y-10,x,y-27);}
 
   if(v.run?.portal){const {x,y}=v.run.portal,r=30+Math.sin(now/220)*4;g.fillStyle(0x72d8ac,.15).fillCircle(x,y,r+16);g.lineStyle(4,0x8ce1b9,.95).strokeCircle(x,y,r);g.lineStyle(2,0xd3ffe7,.65).strokeCircle(x,y,r-10);for(let j=0;j<6;j++){const a=now/480+j*Math.PI/3;g.fillStyle(0xb2f6d3,.9).fillCircle(x+Math.cos(a)*r,y+Math.sin(a)*r,3);}}
+  for(const z of v.classZones??[]){const tint=color[z.element];tg.fillStyle(tint,z.trap?.09:.14).fillCircle(z.x,z.y,z.radius);tg.lineStyle(2,tint,z.armedAt>time?.35:.8).strokeCircle(z.x,z.y,z.radius);}
   for(const a of v.hazards??[]){const ps=points(a,telegraphStage(a,time).growth);tg.fillStyle(0x781c26,.68).fillPoints(ps,true);tg.lineStyle(3,0xe54d59,.95).strokePoints(ps,true);}
   for(const e of v.enemies){
    const p=this.enemies.get(e.id);if(!p)continue;
@@ -292,7 +293,7 @@ export class CombatVisual{
   hud('rift-progress').hidden=!run||terminal||v.bossSpawned;hud('rift-progress-fill').style.width=progress+'%';
   const portal=run?.portal;hud('rift-portal').hidden=!portal||Math.hypot(portal.x-state.x,portal.y-state.y)>RIFT_BALANCE.portalRadius-12;
 
-  for(let i=0;i<2;i++){
+  for(let i=0;i<6;i++){
    const button=hud('skill-'+i),a=slots[i],left=Math.max(0,p.ready[i]-t);
    button.querySelector('.skill-name')!.textContent=a.name;button.querySelector('.skill-state')!.textContent=a.kind==='none'?'—':p.channel?.slot===i?'Channeling':a.kind==='block'?(state.blocking?'Blocking':Math.round(shieldBlock(p.loadout)*100)+'% · Hold'):left>0?(left/1000).toFixed(1)+'s':a.cost?String(a.cost):'Ready';
    button.classList.toggle('unready',a.kind==='none'||(a.kind!=='block'&&(state.blocking||!!p.channel||left>0||p.resource<a.cost||p.reloadUntil>t))||p.hp<=0||state.stunned||terminal);
@@ -303,7 +304,7 @@ export class CombatVisual{
   hud('dodge-state').textContent=state.stunned||state.rooted?'Locked':dodge?dodge.charges+'/'+dodge.max+(dodge.charges<dodge.max?' · '+((dodge.rechargeTicks-dodge.recharge)/60).toFixed(1)+'s':''):'—';
   hud('potion-state').textContent=p.potionAt>t?((p.potionAt-t)/1000).toFixed(1)+'s':'Ready';
   hud('reload-button').hidden=p.loadout.kit!=='ranger';hud('reload-state').textContent=p.reloadUntil>t?((p.reloadUntil-t)/1000).toFixed(1)+'s':'Reload';
-  hud('combat-status').textContent=p.hp<=0?'Downed · respawn '+Math.max(0,(5000-(t-(p.deadAt??t)))/1000).toFixed(1)+'s'+(p.revive>0?' · being revived':''):state.stunned?'Stunned · actions locked':state.rooted?'Rooted · movement locked':state.blocking?'Blocking · 50% movement':p.channel?.kind==='laser'?'Laser · move or dodge to cancel':p.channel?.kind==='whirlwind'?'Whirlwind · dodge to cancel':p.reloadUntil>t?'Reloading · abilities locked':p.poisonUntil>t?'Poisoned':v.complete?'Practice complete':p.guardUntil>t?'Guarded':'';
+  hud('combat-status').textContent=p.hp<=0?'Downed · respawn '+Math.max(0,(5000-(t-(p.deadAt??t)))/1000).toFixed(1)+'s'+(p.revive>0?' · being revived':''):state.stunned?'Stunned · actions locked':state.rooted?'Rooted · movement locked':state.blocking?'Blocking · 50% movement':p.channel?.kind==='laser'?'Laser · move or dodge to cancel':p.channel?.kind==='whirlwind'?'Whirlwind · dodge to cancel':p.reloadUntil>t?'Reloading · abilities locked':p.poisonUntil>t?'Poisoned':v.complete?'Practice complete':p.guardUntil>t||(p.classGuardUntil??0)>t?'Guarded':(p.classBuffUntil??0)>t?'Empowered':'';
   const statuses=statusLabel(p.statuses,t);if(statuses)hud('combat-status').textContent=[hud('combat-status').textContent,statuses].filter(Boolean).join(' · ');
  }
 }
