@@ -25,7 +25,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.5.1';
+const BUILD_VERSION = '0.5.2';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -73,11 +73,11 @@ class ArenaScene extends Phaser.Scene {
     this.keys = keyboard.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,Q,R,E',false) as Record<string, Phaser.Input.Keyboard.Key>;
     const actionKeys:Record<string,number>={Space:Action.Dodge,KeyQ:Action.Potion,KeyR:Action.Reload,KeyE:Action.Interact};
     window.addEventListener('keydown',e=>{
-      if(e.code==='KeyI'&&!e.repeat&&!['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName??'')){e.preventDefault();net.inventoryPanel.toggle();return;}
-      if(['INPUT','SELECT','TEXTAREA','BUTTON'].includes(document.activeElement?.tagName??'')||!actionKeys[e.code])return;
+      if(e.code==='KeyI'&&!e.repeat&&!['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName??'')){e.preventDefault();net.closeMenu();net.inventoryPanel.toggle();return;}
+      if(document.querySelector('dialog[open]')||['INPUT','SELECT','TEXTAREA','BUTTON'].includes(document.activeElement?.tagName??'')||!actionKeys[e.code])return;
       if(net.world?.room!=='hub'||e.code==='KeyE'){e.preventDefault();if(!e.repeat)this.actionPulse|=actionKeys[e.code];}
     });
-    for(const button of document.querySelectorAll<HTMLButtonElement>('#combat-hud button[data-action]')){
+    for(const button of document.querySelectorAll<HTMLButtonElement>('#combat-controls button[data-action]')){
       const action=Number(button.dataset.action);
       button.addEventListener('pointerdown',e=>{e.preventDefault();this.actionPulse|=action;this.touchActions|=action;button.setPointerCapture(e.pointerId);});
       const release=()=>{this.touchActions&=~action;};
@@ -130,8 +130,7 @@ class ArenaScene extends Phaser.Scene {
     });
     $('debug-toggle').addEventListener('click', () => {
       this.debug = !this.debug;
-      $('debug-toggle').setAttribute('aria-pressed', String(this.debug));
-      $('game').focus({preventScroll:true});
+      $('debug-toggle').setAttribute('aria-pressed', String(this.debug));$('debug-overlay').hidden=!this.debug;
     });
     net.onWorld=(w,previous)=>{
       const own=w.players.find(p=>p.id===w.self.id);
@@ -170,7 +169,7 @@ class ArenaScene extends Phaser.Scene {
     // At wide sizes the camera shows a large area; smaller windows see more via modest zoom-out.
     const w = this.scale.gameSize.width;
     const h = this.scale.gameSize.height;
-    const zoom = Phaser.Math.Clamp(Math.min(w / 880, h / 640), 0.63, 1.22);
+    const zoom = Phaser.Math.Clamp(Math.min(w / 1000, h / 720), 0.63, 1.22);
     this.cameras.main.setZoom(zoom);
     this.cameras.main.centerOn(this.state.x, this.state.y);
   }
@@ -248,7 +247,7 @@ class ArenaScene extends Phaser.Scene {
     if(station.id==='stash'){net.inventoryPanel.setStashNearby(true);net.inventoryPanel.open('stash');}
     else if(station.id==='merchant'||station.id==='jeweler')net.inventoryPanel.open('shop');
     else if(station.id==='blacksmith')net.inventoryPanel.open('equipment');
-    else {const picker=document.querySelector<HTMLElement>('.rift-picker button')??document.querySelector<HTMLElement>('#world-panel');picker?.scrollIntoView({block:'nearest',behavior:'smooth'});picker?.focus({preventScroll:true});}
+    else net.openMenu('party');
   }
   private frame(): InputFrame {
     const editing=!!document.querySelector('dialog[open]')||['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName??'');
@@ -256,6 +255,7 @@ class ArenaScene extends Phaser.Scene {
     let mx=Number(down('D','RIGHT'))-Number(down('A','LEFT'));
     let my=Number(down('S','DOWN'))-Number(down('W','UP'));
     if(mx || my || editing) this.touchTarget=null;
+    if(editing){this.touchActions=0;this.actionPulse=0;}
     if(this.touchTarget){
       const dx=this.touchTarget.x-this.state.x,dy=this.touchTarget.y-this.state.y;
       const d=Math.hypot(dx,dy);

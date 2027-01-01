@@ -12,6 +12,7 @@ with sync_playwright() as p:
         page.on('pageerror',lambda e: errors.append(str(e)))
         page.goto(url,wait_until='domcontentloaded')
         page.locator('#network-status.online').wait_for(timeout=20000)
+        page.locator('#nav-party').click()
         page.get_by_label('Rift type').select_option('challenge')
         assert page.get_by_label('Rift tier').locator('option').count()==1
         page.get_by_role('button',name='Open solo rift').click()
@@ -33,10 +34,12 @@ with sync_playwright() as p:
         assert after!=before,(before,after)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'),width
         assert not errors,errors
+        page.locator('#nav-party').click()
         page.get_by_role('button',name='Return to hub').click()
         page.locator('#combat-hud').wait_for(state='hidden')
         assert page.locator('#world-title').inner_text()=='Shared hub'
         page.wait_for_timeout(180)
+        page.locator('#nav-party').click()
         page.get_by_role('button',name='Close instance').click()
         page.get_by_role('button',name='Open rift').wait_for()
         print(f'PASS: {"mobile" if mobile else "desktop"} live local browser, challenge selection, rift rendering, movement, timer/progress, hub return; {before} -> {after}')

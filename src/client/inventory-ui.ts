@@ -47,12 +47,15 @@ export class InventoryPanel {
    const root=el('div','','gear-paperdoll');
    const main=equipped(inv,'mainHand')?.item;
    for(const slot of ['helmet','amulet','mainHand','armor','offHand','ring1','ring2'] as const){
-    const o=equipped(inv,slot),locked=slot==='offHand'&&main&&!isGem(main)&&occupiesBothHands(main);
+    const actual=equipped(inv,slot),locked=slot==='offHand'&&main&&!isGem(main)&&occupiesBothHands(main);
+    const o=locked?equipped(inv,'mainHand'):actual;
     const b=button('',()=>o?pick(o.item.id):selected&&this.hub&&!isGem(selected.item)&&selected.location.zone==='bag'&&allowedSlots(selected.item).includes(slot)&&this.send('equip',{id:selected.item.id,slot}));
-    b.className='gear-slot gear-'+slot+' '+(o?rarity(o.item):'')+(o?.item.id===this.selected?' selected':'');
-    const icons={helmet:'⌂',amulet:'◇',mainHand:'⚔',armor:'⬟',offHand:'⛨',ring1:'○',ring2:'○'};
-    b.append(el('span',slotName[slot],'gear-slot-label'),el('span',icons[slot],'gear-slot-icon'),el('strong',o?.item.name??(locked?'Two-handed':'Empty')));
-    if(o&&!isGem(o.item)&&!itemActive(o.item))b.append(el('small','Broken','stat-down'));
+    b.className='gear-slot gear-'+slot+' '+(o?rarity(o.item):'')+(o?.item.id===this.selected?' selected':'')+(locked?' gear-ghost':'');
+    const icons={helmet:'⌂',armor:'⬟',amulet:'◇',ring:'○',sword:'⚔',greatsword:'⚔',wand:'✦',staff:'✧',crossbow:'↣',bow:'➶',shield:'⛨',buckler:'◈',gem:'◆'};
+    const empty={helmet:'⌂',amulet:'◇',mainHand:'⚔',armor:'⬟',offHand:'⛨',ring1:'○',ring2:'○'};
+    b.append(el('span',slotName[slot],'gear-slot-label'),el('span',o?icons[o.item.kind]:empty[slot],'gear-slot-icon'),el('strong',o?.item.name??'Empty'));
+    if(locked){b.append(el('small','Two-handed','gear-lock-label'));b.setAttribute('aria-label','Off hand occupied by '+main!.name);}
+    else if(o&&!isGem(o.item)&&!itemActive(o.item))b.append(el('small','Broken','stat-down'));
     if(o)this.inspectOnHover(b,inv,o.item);
     root.append(b);
    }

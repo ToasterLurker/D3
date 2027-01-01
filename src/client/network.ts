@@ -1,5 +1,8 @@
 import { progressionOf, xpToNext, availablePoints } from '../shared/progression.ts';
 import type { Progression } from '../shared/progression.ts';
+import { updatePools, hubPools } from './resource-hud.ts';
+import { gearLoadout } from '../shared/inventory.ts';
+import type { Inventory } from '../shared/inventory.ts';
 import { audio } from './audio.ts';
 import { InventoryPanel } from './inventory-ui.ts';
 import { closeItemPreview, openItemPreview } from './item-preview.ts';
@@ -20,6 +23,35 @@ export class Network {
   private previousGold:number|null=null;
   private progression:Progression|null=null;
   private previousItems=new Set<string>();
+  private inventory:Inventory|null=null;
+  private menu:'party'|'settings'='party';
+  private noticeTimer:ReturnType<typeof setTimeout>|undefined;
+  private menuDialog=document.getElementById('world-menu') as HTMLDialogElement;
+  constructor(){
+    document.getElementById('nav-inventory')!.addEventListener('click',()=>{audio.ui('click');this.closeMenu();this.inventoryPanel.toggle();});
+    document.getElementById('nav-party')!.addEventListener('click',()=>this.openMenu('party'));
+    document.getElementById('nav-settings')!.addEventListener('click',()=>this.openMenu('settings'));
+    document.getElementById('menu-close')!.addEventListener('click',()=>this.closeMenu());
+    this.menuDialog.addEventListener('close',()=>document.getElementById('game')!.focus({preventScroll:true}));
+    this.refreshHubPools();
+  }
+  openMenu(menu:'party'|'settings'){
+    audio.ui('click');this.inventoryPanel.close();this.menu=menu;this.applyMenu();
+    if(!this.menuDialog.open)this.menuDialog.showModal();
+  }
+  closeMenu(){if(this.menuDialog.open)this.menuDialog.close();}
+  private applyMenu(){
+    const settings=this.menu==='settings';
+    document.getElementById('menu-title')!.textContent=settings?'Settings':'Party & rifts';
+    document.getElementById('party-panel')!.hidden=settings;
+    document.getElementById('settings-panel')!.hidden=!settings;
+    document.getElementById('settings-extras')!.hidden=!settings;
+  }
+  private refreshHubPools(){
+    if(this.world&&this.world.room!==HUB)return;
+    const sandbox=this.world?.loadout??DEFAULT_LOADOUT,loadout=this.inventory?.mode==='equipment'?gearLoadout(this.inventory,sandbox.kit):sandbox;
+    const p=hubPools(loadout);updatePools(loadout.kit,p.hp,p.maxHp,p.resource,p.maxResource);
+  }
   inventoryPanel=new InventoryPanel(m=>this.command('inventory',m));
   onWorld:(world:WorldView,previous:WorldView|null)=>void=()=>{};
   onPosition:(player:Presence,sequence:number)=>void=()=>{};
@@ -52,7 +84,7 @@ export class Network {
         let m:ServerMessage;try{m=JSON.parse(e.data);}catch{return;}
         if(m.type==='world'){
           const previous=this.world;this.world=m;if(!previous||previous.room!==m.room)this.resetInput();this.status('Online',true);
-          this.onWorld(m,previous);this.inventoryPanel.location(m.room===HUB,m.loadout?.kit??DEFAULT_LOADOUT.kit);this.render();
+          this.onWorld(m,previous);if(previous&&previous.room!==m.room){this.closeMenu();this.inventoryPanel.close();}this.refreshHubPools();this.inventoryPanel.location(m.room===HUB,m.loadout?.kit??DEFAULT_LOADOUT.kit);this.render();
         }else if(m.type==='position'){
           if(m.room&&m.room!==this.world?.room)return;
           if(m.player.id===this.world?.self.id){
@@ -67,12 +99,12 @@ export class Network {
           this.onPosition(m.player,m.sequence);
         }
         else if(m.type==='combat'&&m.room===this.world?.room)this.onCombat(m);
-        else if(m.type==='inventory'){const p=progressionOf(m.inventory);if(this.progression&&p.level>this.progression.level){this.levelUp(p.level);audio.ui('level');}this.progression=p;this.updateProgress();const items=Object.keys(m.inventory.items);if(this.previousGold!==null){if(items.some(id=>!this.previousItems.has(id)))audio.ui('pickup');else if(m.inventory.gold>this.previousGold)audio.ui('gold');}this.previousGold=m.inventory.gold;this.previousItems=new Set(items);this.inventoryPanel.update(m.inventory,m.offers,this.world?.room===HUB,this.world?.loadout?.kit??DEFAULT_LOADOUT.kit);}
+        else if(m.type==='inventory'){this.inventory=m.inventory;this.refreshHubPools();const p=progressionOf(m.inventory);if(this.progression&&p.level>this.progression.level){this.levelUp(p.level);audio.ui('level');}this.progression=p;this.updateProgress();const items=Object.keys(m.inventory.items);if(this.previousGold!==null){if(items.some(id=>!this.previousItems.has(id)))audio.ui('pickup');else if(m.inventory.gold>this.previousGold)audio.ui('gold');}this.previousGold=m.inventory.gold;this.previousItems=new Set(items);this.inventoryPanel.update(m.inventory,m.offers,this.world?.room===HUB,this.world?.loadout?.kit??DEFAULT_LOADOUT.kit);}
         else if(m.type==='notice'){this.notice(m.text);this.inventoryPanel.notice(m.text);}
       };
       ws.onclose=e=>{
         if(this.ws!==ws)return;
-        this.world=null;this.progression=null;this.previousGold=null;this.previousItems.clear();this.inventoryPanel.close();this.resetInput();this.onDisconnect();this.render();
+        this.world=null;this.inventory=null;this.progression=null;this.refreshHubPools();document.getElementById('hud-progress')!.hidden=true;this.previousGold=null;this.previousItems.clear();this.inventoryPanel.close();this.resetInput();this.onDisconnect();this.render();
         if(e.code===4001){this.stopped=true;this.status('Session moved');this.notice('This guest is open in another tab. Click Reconnect to take over.');}
         else{this.status('Reconnecting…');this.schedule();}
       };
@@ -108,19 +140,21 @@ export class Network {
     if(this.sentAt.size>180)this.sentAt.delete(this.sentAt.keys().next().value!);
     this.command('inputBatch',{room:this.world.room,frames});
   }
-  private updateProgress(){const root=document.getElementById('character-progress');if(!root||!this.progression)return;const p=this.progression,next=xpToNext(p.level);root.replaceChildren();const line=document.createElement('div');line.textContent='Level '+p.level+' · '+(next?p.xp+' / '+next+' XP':'Max level')+(availablePoints(p)>0?' · '+availablePoints(p)+' points available':'');const bar=document.createElement('progress');bar.max=next||1;bar.value=next?p.xp:1;bar.setAttribute('aria-label','Experience progress');root.append(line,bar);}
+  private updateProgress(){const hud=document.getElementById('hud-progress')!,p0=this.progression;if(p0){hud.hidden=false;document.getElementById('hud-level')!.textContent='Level '+p0.level;const bar=document.getElementById('hud-xp') as HTMLProgressElement;bar.max=xpToNext(p0.level)||1;bar.value=xpToNext(p0.level)?p0.xp:1;}const root=document.getElementById('character-progress');if(!root||!this.progression)return;const p=this.progression,next=xpToNext(p.level);root.replaceChildren();const line=document.createElement('div');line.textContent='Level '+p.level+' · '+(next?p.xp+' / '+next+' XP':'Max level')+(availablePoints(p)>0?' · '+availablePoints(p)+' points available':'');const bar=document.createElement('progress');bar.max=next||1;bar.value=next?p.xp:1;bar.setAttribute('aria-label','Experience progress');root.append(line,bar);}
   private levelUp(level:number){document.getElementById('level-up-toast')?.remove();const e=document.createElement('div');e.id='level-up-toast';e.setAttribute('role','status');e.textContent='LEVEL UP · '+level;document.body.append(e);setTimeout(()=>e.remove(),4200);}
-  private notice(text:string){document.getElementById('world-notice')!.textContent=text;}
+  private notice(text:string){const toast=document.getElementById('world-notice')!;toast.textContent=text;document.getElementById('menu-notice')!.textContent=text;clearTimeout(this.noticeTimer);this.noticeTimer=setTimeout(()=>{toast.textContent='';},6500);}
   render(){
-    const root=document.getElementById('world-panel')!;
-    root.replaceChildren();
+    const container=document.getElementById('world-panel')!;
+    const settings=document.createElement('section'),party=document.createElement('section');settings.id='settings-panel';party.id='party-panel';container.replaceChildren(party,settings);let root=settings;
+    this.applyMenu();
     const el=(tag:string,text:string,cls?:string)=>{const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n;};
     const button=(text:string,action:()=>void)=>{const b=el('button',text) as HTMLButtonElement;b.type='button';b.onclick=action;return b;};
     const row=(label:string,b?:HTMLElement)=>{const r=el('div','','social-row');r.append(el('span',label));if(b)r.append(b);return r;};
     const w=this.world;
     if(w?.room!==HUB)closeItemPreview();
-    if(!w){root.append(el('h2','Multiplayer'),el('p','Connect to the shared world. You can practice movement while offline.'),button('Reconnect',()=>{this.stopped=false;if(!this.ws||this.ws.readyState===WebSocket.CLOSED)void this.connect();}));return;}
-    const progress=el('div','','character-progress');progress.id='character-progress';root.append(el('h2','Your character'),progress,button('Equipment & inventory · I',()=>{audio.ui('click');this.inventoryPanel.toggle();}),audio.panel());this.updateProgress();
+    document.getElementById('party-alert')!.hidden=!(w?.invites.length||w?.party?.ready?.[w.self.id]==='pending');
+    if(!w){settings.append(audio.panel());party.append(el('p','Connect to the shared world.'),button('Reconnect',()=>{this.stopped=false;if(!this.ws||this.ws.readyState===WebSocket.CLOSED)void this.connect();}));return;}
+    const progress=el('div','','character-progress');progress.id='character-progress';root.append(el('h2','Your character'),progress,audio.panel());this.updateProgress();
     const form=document.createElement('form');form.className='profile-form';
     const name=document.createElement('input');name.value=w.self.name;name.maxLength=24;name.setAttribute('aria-label','Character name');
     const color=document.createElement('select');color.setAttribute('aria-label','Character color');
@@ -128,7 +162,7 @@ export class Network {
     const save=button('Save',()=>{});save.type='submit';form.onsubmit=e=>{e.preventDefault();this.command('profile',{name:name.value,color:color.value});};
     form.append(name,color,save);root.append(form);
     if(w.room===HUB){
-      root.append(el('h2','Combat test kit'));
+      const testKit=document.createElement('details');testKit.className='menu-details';testKit.append(el('summary','Combat test kit (developer)'));root.append(testKit);
       const kitForm=document.createElement('form');kitForm.className='profile-form kit-form';
       const l=w.loadout??DEFAULT_LOADOUT;
       const field=(title:string,values:string[],value:string)=>{
@@ -164,7 +198,7 @@ export class Network {
       defensesPanel.append(defenseGrid);
       const saveKit=button('Apply kit',()=>{});saveKit.type='submit';
       kitForm.append(stats,defensesPanel,saveKit);kitForm.onsubmit=e=>{e.preventDefault();const defenses:Defenses={};for(const type of DEFENSE_TYPES)defenses[type]=Number(defenseInputs[type].value);const loadout:Loadout={...selected(),defenses,stats:{str:Number(inputs.str.value),dex:Number(inputs.dex.value),int:Number(inputs.int.value)}};this.command('loadout',{loadout});};
-      root.append(kitForm,el('p','Temporary stats and weapon abilities; class skills are not equipped.'),button('Item generation preview',()=>openItemPreview(l.stats)));
+      testKit.append(kitForm,el('p','Temporary stats and weapon abilities; class skills are not equipped.'),button('Item generation preview',()=>openItemPreview(l.stats)));
     }
     const riftPicker=(title:string)=>{
       const form=document.createElement('form');form.className='profile-form kit-form rift-picker';
@@ -179,7 +213,7 @@ export class Network {
       form.onsubmit=e=>{e.preventDefault();this.command('open',{options:{mode:mode.value,tier:Number(tier.value)}});};
       return form;
     };
-    const p=w.party;
+    root=party;const p=w.party;
     root.append(el('h2',p?'Party · '+p.members.length+'/4':'Party'));
     if(p){
       for(const member of p.people){

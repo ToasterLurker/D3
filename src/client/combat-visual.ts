@@ -1,3 +1,4 @@
+import { updatePools } from './resource-hud.ts';
 import { audio } from './audio.ts';
 import { RIFT_BALANCE } from '../shared/rift-run.ts';
 import { riftGeometry, environmentName } from '../shared/rift.ts';
@@ -66,7 +67,7 @@ export class CombatVisual{
   this.view=null;this.seen=0;this.fx=[];this.poses.clear();this.parries.clear();this.predictedReady=[0,0,0,0,0,0];this.predictedActions=0;this.predictedKeys.clear();
   for(const e of this.enemies.values())e.label.destroy();this.enemies.clear();
   for(const f of this.floaters)f.obj.destroy();this.floaters=[];
-  this.telegraphs.clear();this.art.clear();this.effects.clear();hud('combat-hud').hidden=true;hud('combat-objective').hidden=true;hud('rift-portal').hidden=true;
+  this.telegraphs.clear();this.art.clear();this.effects.clear();hud('combat-hud').hidden=true;hud('combat-controls').hidden=true;hud('combat-objective').hidden=true;hud('rift-portal').hidden=true;
  }
  get player(){return this.view?.players.find(p=>p.id===this.self);}
  get time(){return this.view?this.view.time+Math.min(130,performance.now()-this.received)+Math.min(65,(parseInt(hud('latency').textContent??'0')||0)/2):0;}
@@ -92,7 +93,7 @@ export class CombatVisual{
    this.addFx(event);
   }
   for(const [seq,t] of this.predictedKeys)if(performance.now()-t>1400)this.predictedKeys.delete(seq);
-  hud('combat-hud').hidden=false;hud('combat-objective').hidden=false;
+  hud('combat-hud').hidden=false;hud('combat-controls').hidden=false;hud('combat-objective').hidden=false;
  }
  private addFx(event:CombatEvent){
   const born=performance.now(),fx={event,born};this.fx.push(fx);if(this.fx.length>90)this.fx.shift();
@@ -280,12 +281,7 @@ export class CombatVisual{
  private updateHud(state:PlayerState){
   const p=this.player,v=this.view;if(!p||!v)return;
   const t=this.time,slots=abilities(p.loadout);
-  hud('health-value').textContent=Math.ceil(p.hp)+' / '+p.maxHp;
-  hud('health-fill').style.width=100*p.hp/p.maxHp+'%';
-  hud('resource-label').textContent=resourceName(p.loadout.kit);
-  hud('resource-value').textContent=Math.floor(p.resource)+' / '+p.maxResource;
-  hud('resource-fill').style.width=100*p.resource/p.maxResource+'%';
-  hud('resource-fill').style.background=p.loadout.kit==='warrior'?'#dc8163':p.loadout.kit==='ranger'?'#e0b568':'#78a6eb';
+  updatePools(p.loadout.kit,p.hp,p.maxHp,p.resource,p.maxResource);
   const run=v.run,terminal=v.complete||!!run?.failed;
   const progress=run?Math.min(100,Math.floor(100*run.killed/run.target)):0;
   const remaining=run?.remainingMs===undefined?undefined:Math.max(0,Math.ceil(run.remainingMs/1000));

@@ -9,64 +9,82 @@
     <title>Project D3 | Multiplayer</title>
   </head>
   <body>
-    <div id="app">
-      <header class="header">
-        <div class="brand"><span class="brand-dot"></span><span>PROJECT <strong>D3</strong></span></div>
-        <div class="header-right"><span class="status" id="network-status">Connecting…</span><span class="version" id="version">v0.5.1</span></div>
-      </header>
-      <main>
-        <section class="titlebar">
-          <div><h1 id="world-title">Shared hub</h1><p>Phase 5 · Character progression</p></div>
-          <div class="actions"><button id="debug-toggle" type="button" aria-pressed="false">Debug</button><button id="reset" type="button">Reset position</button></div>
-        </section>
-        <div class="layout">
-          <section id="game-frame" aria-label="Movement test arena">
-            <div id="game" tabindex="0" aria-label="Game arena. Use WASD to move and mouse to aim. On touch devices, tap to move."></div>
-            <div id="loading" role="status">Loading arena…</div>
-            <div class="arena-top"><span><i></i> <b id="room-label">CONNECTING</b></span><span id="fps" aria-label="Frames per second">— FPS</span></div>
-            <div id="combat-objective" hidden><span id="rift-objective"></span><div id="rift-progress" hidden><i id="rift-progress-fill"></i></div></div>
-            <div id="combat-hud" hidden>
-              <div class="combat-bars"><div class="combat-meter"><span>Health <b id="health-value">—</b></span><div><i id="health-fill"></i></div></div><div class="combat-meter"><span><span id="resource-label">Resource</span> <b id="resource-value">—</b></span><div><i id="resource-fill"></i></div></div></div>
-              <div id="combat-status" role="status"></div><button id="loot-pickup" type="button" hidden></button><button id="rift-portal" type="button" hidden>Return portal · E</button>
-              <div class="hotbar">
-                <button id="skill-0" data-action="1"><kbd>LMB</kbd><span class="skill-name">Primary</span><small class="skill-state">Ready</small></button>
-                <button id="skill-1" data-action="2"><kbd>RMB</kbd><span class="skill-name">Secondary</span><small class="skill-state">Ready</small></button>
-              </div>
-              <div class="utility-bar"><button data-action="4"><kbd>Space</kbd> Dodge <small id="dodge-state">—</small></button><button data-action="256"><kbd>Q</kbd> Potion <small id="potion-state">Ready</small></button><button id="reload-button" data-action="512" hidden><kbd>R</kbd> <small id="reload-state">Reload</small></button><button data-action="128"><kbd>E</kbd> Revive</button></div>
-            </div>
-            <button id="hub-interact" type="button" hidden></button>
-            <div class="arena-bottom"><span id="coordinate">X 700 · Y 460</span><span id="input-status">READY</span></div>
-          </section>
-          <aside class="panel">
-            <section class="panel-section social-panel" id="world-panel"><h2>Multiplayer</h2><p>Connecting…</p></section><p id="world-notice" role="status"></p>
-            <section class="panel-section">
-              <h2>Controls</h2>
-              <div class="control"><div class="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></div><span>Move</span></div>
-              <div class="control"><kbd>Mouse</kbd><span>Aim</span></div>
-              <div class="control"><kbd>LMB</kbd><span>Primary attack</span></div>
-              <div class="control"><kbd>RMB</kbd><span>Secondary attack</span></div>
-              <div class="control"><kbd>Space</kbd><span>Dodge</span></div>
-              <div class="control"><kbd>Q</kbd><span>Potion</span></div>
-              <div class="control"><kbd>R</kbd><span>Ranger reload</span></div>
-              <div class="control"><kbd>E</kbd><span>Interact / hold to revive</span></div>
-              <p class="touch-note">Touch: tap or drag to move, tap hotbar to attack.</p>
-            </section>
-            <section class="panel-section">
-              <h2>Simulation</h2>
-              <div class="metric"><span>Ping</span><strong id="latency">—</strong></div>
-              <div class="metric"><span>Tick rate</span><strong>60 Hz</strong></div>
-              <div class="metric"><span>Input</span><strong id="movement-status">Idle</strong></div>
-              <div class="metric"><span>Facing</span><strong id="facing">0°</strong></div>
-              <div class="metric"><span>Protocol</span><strong id="protocol">v1</strong></div>
-            </section>
-            <section class="panel-section last">
-              <h2>Combat practice</h2><ul><li>Pick a test kit in the hub, then open an instance.</li><li>Watch the growing dotted area and two warning flashes.</li><li>Buckler: click its equipped mouse button just after the final flash. Hold a shield to block; dodge or block dark red attacks.</li><li>Defeat enemies to summon the rift boss. Use the return portal after victory.</li></ul>
-            </section>
-          </aside>
+    <main id="app">
+      <section id="game-frame" aria-label="Game arena">
+        <div id="game" tabindex="0" aria-label="Game arena. Use WASD to move and mouse to aim. On touch devices, tap to move."></div>
+        <div id="loading" role="status">Loading arena…</div>
+        <div class="arena-top">
+          <span class="location-chip"><i></i><b id="room-label">CONNECTING</b></span>
+          <span class="status" id="network-status">Connecting…</span>
         </div>
-        <footer><a href="https://github.com/ToasterLurker/D3/blob/main/ROADMAP.md" target="_blank" rel="noopener noreferrer">Development roadmap</a><span>Phase 5 · Prototype</span></footer>
-      </main>
-    </div>
+        <span id="world-title" class="visually-hidden">Shared hub</span>
+        <div id="combat-objective" hidden><span id="rift-objective"></span><div id="rift-progress" hidden><i id="rift-progress-fill"></i></div></div>
+        <p id="world-notice" role="status"></p>
+        <div id="player-hud">
+          <div id="combat-hud" hidden>
+            <div id="combat-status" role="status"></div>
+            <div class="action-prompts"><button id="loot-pickup" type="button" hidden></button><button id="rift-portal" type="button" hidden>Return portal · E</button></div>
+          </div>
+          <button id="hub-interact" type="button" hidden></button>
+          <div id="pool-dock" hidden>
+            <div class="pool" id="health-pool" role="meter" aria-label="Health" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+              <div class="pool-well"><i id="health-fill" class="pool-liquid"></i><span class="pool-label">Health<b id="health-value">—</b></span></div>
+            </div>
+            <div class="hud-center">
+              <div id="combat-controls" hidden>
+                <div class="hotbar">
+                  <button id="skill-0" data-action="1"><kbd>LMB</kbd><span class="skill-name">Primary</span><small class="skill-state">Ready</small></button>
+                  <button id="skill-1" data-action="2"><kbd>RMB</kbd><span class="skill-name">Secondary</span><small class="skill-state">Ready</small></button>
+                </div>
+                <div class="utility-bar">
+                  <button data-action="4"><kbd>Space</kbd> Dodge <small id="dodge-state">—</small></button>
+                  <button data-action="256"><kbd>Q</kbd> Potion <small id="potion-state">Ready</small></button>
+                  <button id="reload-button" data-action="512" hidden><kbd>R</kbd> <small id="reload-state">Reload</small></button>
+                  <button data-action="128"><kbd>E</kbd> Revive</button>
+                </div>
+              </div>
+              <div id="hud-progress" hidden><span id="hud-level">Level 1</span><progress id="hud-xp" aria-label="Experience progress" value="0" max="100"></progress></div>
+              <nav id="hud-nav" aria-label="Game menus">
+                <button id="nav-inventory" type="button" title="Inventory & equipment (I)" aria-label="Inventory and equipment"><span class="nav-icon">▣</span><span>Inventory</span></button>
+                <button id="nav-party" type="button" title="Party and rifts" aria-label="Party and rifts"><span class="nav-icon">◇</span><span>Party / Rift</span><i id="party-alert" hidden></i></button>
+                <button id="nav-settings" type="button" title="Character, controls and settings" aria-label="Settings"><span class="nav-icon">⚙</span><span>Settings</span></button>
+              </nav>
+            </div>
+            <div class="pool" id="resource-pool" role="meter" aria-label="Resource" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div class="pool-well"><i id="resource-fill" class="pool-liquid"></i><span class="pool-label"><span id="resource-label">Resource</span><b id="resource-value">—</b></span></div>
+            </div>
+          </div>
+        </div>
+        <div class="arena-bottom" id="debug-overlay" hidden><span id="coordinate">X 700 · Y 460</span><span id="input-status">READY</span></div>
+      </section>
+    </main>
+    <dialog id="world-menu" aria-labelledby="menu-title">
+      <header class="menu-header"><h2 id="menu-title">Party & rifts</h2><button id="menu-close" type="button">Close</button></header>
+      <div id="world-panel"><section id="party-panel"><p>Connecting…</p></section><section id="settings-panel" hidden></section></div>
+      <p id="menu-notice" role="status"></p>
+      <section id="settings-extras" hidden>
+        <details class="menu-details"><summary>Controls</summary>
+          <div class="control"><span>Move</span><kbd>W A S D</kbd></div>
+          <div class="control"><span>Aim / primary / secondary</span><kbd>Mouse / LMB / RMB</kbd></div>
+          <div class="control"><span>Dodge</span><kbd>Space</kbd></div>
+          <div class="control"><span>Potion</span><kbd>Q</kbd></div>
+          <div class="control"><span>Ranger reload</span><kbd>R</kbd></div>
+          <div class="control"><span>Interact / revive</span><kbd>E</kbd></div>
+          <div class="control"><span>Inventory</span><kbd>I</kbd></div>
+        </details>
+        <details class="menu-details"><summary>Developer information</summary>
+          <div class="metric"><span>Version</span><strong id="version">v0.5.2</strong></div>
+          <div class="metric"><span>Ping</span><strong id="latency">—</strong></div>
+          <div class="metric"><span>Frame rate</span><strong id="fps">— FPS</strong></div>
+          <div class="metric"><span>Tick rate</span><strong>60 Hz</strong></div>
+          <div class="metric"><span>Input</span><strong id="movement-status">Idle</strong></div>
+          <div class="metric"><span>Facing</span><strong id="facing">0°</strong></div>
+          <div class="metric"><span>Protocol</span><strong id="protocol">v1</strong></div>
+          <div class="menu-actions"><button id="debug-toggle" type="button" aria-pressed="false">Debug overlay</button><button id="reset" type="button">Reset position</button></div>
+          <a href="https://github.com/ToasterLurker/D3/blob/main/ROADMAP.md" target="_blank" rel="noopener noreferrer">Development roadmap</a>
+        </details>
+      </section>
+    </dialog>
     <script type="module" src="/src/client/main.ts"></script>
   </body>
 </html>
