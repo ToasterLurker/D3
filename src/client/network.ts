@@ -1,3 +1,4 @@
+import { setupFeedback } from './feedback-ui.ts';
 import { progressionOf, xpToNext, availablePoints } from '../shared/progression.ts';
 import type { Progression } from '../shared/progression.ts';
 import { updatePools, hubPools } from './resource-hud.ts';
@@ -33,6 +34,7 @@ export class Network {
     document.getElementById('nav-settings')!.addEventListener('click',()=>this.openMenu('settings'));
     document.getElementById('menu-close')!.addEventListener('click',()=>this.closeMenu());
     this.menuDialog.addEventListener('close',()=>document.getElementById('game')!.focus({preventScroll:true}));
+    setupFeedback();
     this.refreshHubPools();
   }
   openMenu(menu:'party'|'settings'){
@@ -46,6 +48,7 @@ export class Network {
     document.getElementById('party-panel')!.hidden=settings;
     document.getElementById('settings-panel')!.hidden=!settings;
     document.getElementById('settings-extras')!.hidden=!settings;
+    document.getElementById('feedback-panel')!.hidden=!settings;
   }
   private refreshHubPools(){
     if(this.world&&this.world.room!==HUB)return;

@@ -1,3 +1,6 @@
+import { normalizeFeedback, nextFeedbackRate } from '../shared/feedback.ts';
+import type { FeedbackRecord, FeedbackRate } from '../shared/feedback.ts';
+import { canReviewFeedback } from './feedback-access.ts';
 import { progressionOf, gainXP, allocatePoints } from '../shared/progression.ts';
 import { newInventory, gearLoadout, addItem, moveItem, equipItem, unequipItem, arrange, purchaseTab, sell, salvage, repair, applyDeathWear, socketGem, unsocketGem, combineGems, shopOffers, buy, refreshShop, SLOTS } from '../shared/inventory.ts';
 import type { Inventory } from '../shared/inventory.ts';
@@ -28,13 +31,39 @@ interface Env { WORLD:DurableObjectNamespace<GameWorld>; ASSETS:Fetcher }
 interface Connection { profile:Profile; room:string; position:PlayerState; seq:number; lastAt:number; previous:InputFrame|null; commandAt:number; loadout?:Loadout; mode?:'legacy'|'batch'; budget?:TickBudget; packets?:{at:number;credit:number}; ws:WebSocket }
 type Attachment=Omit<Connection,'ws'>;
 const json=(value:unknown,status=200,headers:Record<string,string>={})=>Response.json(value,{status,headers:{'Cache-Control':'no-store',...headers}});
+const BUILD_VERSION='0.5.4';
+const FEEDBACK_PREFIX='feedback:entry:';
+const FEEDBACK_BODY_LIMIT=16384;
+async function readFeedbackBody(req:Request):Promise<unknown>{
+  if(!req.body||Number(req.headers.get('Content-Length'))>FEEDBACK_BODY_LIMIT)return null;
+  const reader=req.body.getReader(),chunks:Uint8Array[]=[];let total=0;
+  try{
+    while(true){const {done,value}=await reader.read();if(done)break;
+      total+=value.byteLength;if(total>FEEDBACK_BODY_LIMIT){void reader.cancel();return null;}chunks.push(value);
+    }
+    const bytes=new Uint8Array(total);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }catch{return null;}finally{reader.releaseLock();}
+}
 const token=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
 async function hash(t:string){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t))),b=>b.toString(16).padStart(2,'0')).join('');}
 export default {
   async fetch(req:Request,env:Env):Promise<Response>{
     const url=new URL(req.url);
     if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);
-    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:5,version:'0.5.3'});
+    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:5,version:BUILD_VERSION});
+    if(url.pathname==='/api/feedback/review'&&req.method==='GET'){
+      if(!await canReviewFeedback(req.headers.get('Authorization')))return json({error:'Review access required'},401);
+      return env.WORLD.get(env.WORLD.idFromName('phase-one-world')).fetch(req);
+    }
+    if(url.pathname==='/api/feedback'&&req.method==='POST'){
+      if(req.headers.get('Origin')!==url.origin)return json({error:'Origin rejected'},403);
+      if(!req.headers.get('Content-Type')?.toLowerCase().startsWith('application/json'))return json({error:'JSON required'},415);
+      const data=normalizeFeedback(await readFeedbackBody(req));
+      if(!data)return json({error:'Choose a category and enter a comment of up to 2,000 characters.'},400);
+      const clean=new Request(req.url,{method:'POST',headers:{'Content-Type':'application/json','Cookie':req.headers.get('Cookie')??''},body:JSON.stringify(data)});
+      return env.WORLD.get(env.WORLD.idFromName('phase-one-world')).fetch(clean);
+    }
     if(!((url.pathname==='/api/session'&&req.method==='POST')||(url.pathname==='/api/socket'&&req.method==='GET'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')))return json({error:'Not found'},404);
     if(req.headers.get('Origin')!==url.origin)return json({error:'Origin rejected'},403);
     return env.WORLD.get(env.WORLD.idFromName('phase-one-world')).fetch(req);
@@ -208,6 +237,13 @@ export class GameWorld extends DurableObject<Env>{
   fetch(req:Request):Promise<Response>{return this.serial(()=>this.handleFetch(req));}
   private async handleFetch(req:Request):Promise<Response>{
     const path=new URL(req.url).pathname;
+    if(path==='/api/feedback/review'){
+      const before=new URL(req.url).searchParams.get('before');
+      if(before&&!/^feedback:entry:\d{13}:[a-f0-9-]{36}$/.test(before))return json({error:'Invalid cursor'},400);
+      const records=await this.ctx.storage.list<FeedbackRecord>({prefix:FEEDBACK_PREFIX,reverse:true,limit:101,...(before?{end:before}:{})});
+      const entries=[...records.entries()],page=entries.slice(0,100);
+      return json({comments:page.map(([,record])=>record),nextCursor:entries.length>100?page.at(-1)![0]:null});
+    }
     let profile=await this.authenticate(req);
     if(path==='/api/session'){
       if(profile)return json(profile);
@@ -229,6 +265,18 @@ export class GameWorld extends DurableObject<Env>{
       return json(profile,200,{'Set-Cookie':'d3_guest='+t+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=31536000'});
     }
     if(!profile)return json({error:'Session required'},401);
+    if(path==='/api/feedback'){
+      const data=normalizeFeedback(await req.json());if(!data)return json({error:'Invalid feedback'},400);
+      const now=Date.now(),id=crypto.randomUUID(),rateKey='feedback:rate:'+profile.id;
+      const room=this.connected.get(profile.id)?.room;
+      const record:FeedbackRecord={...data,id,submittedAt:new Date(now).toISOString(),player:profile.name,version:BUILD_VERSION,location:!room?'offline':room===HUB?'hub':'rift'};
+      const accepted=await this.ctx.storage.transaction(async txn=>{
+        const next=nextFeedbackRate(await txn.get<FeedbackRate>(rateKey),now);
+        if(!next)return false;
+        await txn.put({[rateKey]:next,[FEEDBACK_PREFIX+String(now).padStart(13,'0')+':'+id]:record});return true;
+      });
+      return accepted?json({ok:true,id},201):json({error:'Please wait 30 seconds between submissions (maximum 10 per day).'},429);
+    }
     if(!this.connected.has(profile.id)&&this.connected.size>=32)return json({error:'World is full'},503);
     const previous=this.connected.get(profile.id);
     const saved=previous?{room:previous.room,position:previous.position}:await this.ctx.storage.get<{room:string;position:PlayerState}>('location:'+profile.id);

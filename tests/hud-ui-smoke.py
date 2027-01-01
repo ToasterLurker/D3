@@ -26,6 +26,7 @@ with sync_playwright() as pw:
         def route(r):
             url=r.request.url.split("?",1)[0]
             path=url.split("http://localhost:4173",1)[-1].lstrip("/")
+            if path=="api/feedback":r.fulfill(json={"ok":True,"id":"fixture-feedback"},status=201);return
             if path=="api/session":r.fulfill(json=fixture["world"]["self"]);return
             f=ROOT/"dist"/(path or "index.html")
             if f.is_file():r.fulfill(path=str(f))
@@ -63,6 +64,13 @@ with sync_playwright() as pw:
         page.locator("#menu-close").click()
         page.locator("#nav-settings").click()
         assert page.locator("#settings-extras").is_visible()
+        page.locator("#feedback-panel summary").click()
+        page.locator("#feedback-category").select_option("suggestion")
+        page.locator("#feedback-comment").fill("Fixture feedback")
+        page.locator("#feedback-submit").click()
+        page.wait_for_function("document.querySelector('#feedback-status').dataset.success==='true'")
+        assert page.locator("#feedback-comment").input_value()==""
+        page.locator("#feedback-panel summary").click()
         assert page.get_by_text("Combat test kit (developer)").is_visible()
         page.locator("#menu-close").click()
         sockets[0].send(json.dumps(fixture["battleWorld"]));sockets[0].send(json.dumps(fixture["combat"]))

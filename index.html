@@ -60,6 +60,21 @@
     </main>
     <dialog id="world-menu" aria-labelledby="menu-title">
       <header class="menu-header"><h2 id="menu-title">Party & rifts</h2><button id="menu-close" type="button">Close</button></header>
+      <details class="menu-details feedback-panel" id="feedback-panel" hidden>
+        <summary>Send feedback</summary>
+        <form id="feedback-form">
+          <label for="feedback-category">Category</label>
+          <select id="feedback-category" name="category">
+            <option value="bug">Bug report</option><option value="suggestion">Suggestion</option>
+            <option value="balance">Balance feedback</option><option value="other">Other</option>
+          </select>
+          <label for="feedback-comment">Comment</label>
+          <textarea id="feedback-comment" name="comment" rows="4" maxlength="2000" required placeholder="What happened, or what would you change?"></textarea>
+          <p class="feedback-hint">Your comment, character name, game version and area are sent privately to the developer for review. Please avoid personal information.</p>
+          <button id="feedback-submit" type="submit">Send feedback</button>
+          <p id="feedback-status" role="status" aria-live="polite"></p>
+        </form>
+      </details>
       <div id="world-panel"><section id="party-panel"><p>Connecting…</p></section><section id="settings-panel" hidden></section></div>
       <p id="menu-notice" role="status"></p>
       <section id="settings-extras" hidden>
@@ -73,7 +88,7 @@
           <div class="control"><span>Inventory</span><kbd>I</kbd></div>
         </details>
         <details class="menu-details"><summary>Developer information</summary>
-          <div class="metric"><span>Version</span><strong id="version">v0.5.3</strong></div>
+          <div class="metric"><span>Version</span><strong id="version">v0.5.4</strong></div>
           <div class="metric"><span>Ping</span><strong id="latency">—</strong></div>
           <div class="metric"><span>Frame rate</span><strong id="fps">— FPS</strong></div>
           <div class="metric"><span>Tick rate</span><strong>60 Hz</strong></div>
