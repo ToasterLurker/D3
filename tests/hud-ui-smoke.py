@@ -38,8 +38,18 @@ with sync_playwright() as pw:
         page.locator("#loading").wait_for(state="hidden",timeout=20000)
         page.wait_for_function("document.querySelector('#network-status').textContent==='Online'")
         page.wait_for_function("document.querySelector('#resource-label').textContent==='Mana'")
-        assert page.locator("#game-frame").bounding_box()["height"]>=height-1
-        assert page.locator("#game-frame").bounding_box()["width"]>=width-1
+        def check_viewport(w,h):
+            page.wait_for_function("""([w,h])=>{const c=document.querySelector('#game canvas');
+                return c && c.width===w && c.height===h}""",arg=[w,h])
+            for selector in ["#app","#game-frame","#game","#game canvas"]:
+                rect=page.locator(selector).bounding_box()
+                assert rect=={"x":0,"y":0,"width":w,"height":h},(selector,rect)
+            assert page.locator("#game-frame #player-hud").is_visible()
+        check_viewport(width,height)
+        page.set_viewport_size({"width":width+80,"height":height-30})
+        check_viewport(width+80,height-30)
+        page.set_viewport_size({"width":width,"height":height})
+        check_viewport(width,height)
         assert page.locator("#world-menu").is_hidden()
         assert page.locator("#pool-dock").is_visible()
         page.locator("#nav-inventory").click()

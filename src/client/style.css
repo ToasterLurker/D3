@@ -57,9 +57,10 @@ main{width:min(1500px,100%);margin:0 auto;padding:27px 24px 20px}.titlebar{displ
 /* Full-screen playfield and minimal, geometric HUD. The menu is a modal, not a sidebar. */
 [hidden]{display:none!important}
 html,body,#app{width:100%;height:100%;margin:0;overflow:hidden}
-#app{max-width:none;padding:0;height:100dvh}
-#game-frame{position:relative;width:100%;height:100%;min-height:0;max-height:none;border:0;border-radius:0}
-#game{inset:0}
+#app{position:fixed;inset:0;max-width:none;max-height:none;padding:0;width:auto;height:auto}
+#game-frame{position:absolute;inset:0;width:auto;height:auto;min-height:0;max-height:none;margin:0;padding:0;border:0;border-radius:0}
+#game{position:absolute;inset:0;width:100%;height:100%}
+#game canvas{position:absolute;inset:0;display:block;width:100%;height:100%;max-width:none;max-height:none;margin:0}
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .arena-top{top:max(12px,env(safe-area-inset-top));left:15px;right:15px;align-items:flex-start;z-index:6}
 .arena-top>span{border:1px solid #43555080;background:#131b20d6;padding:7px 10px;font-size:11px}

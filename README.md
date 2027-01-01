@@ -1,6 +1,6 @@
 # D3
 
-Original geometric, top-down browser ARPG. **Phase 5 — Character progression** (v0.5.2).
+Original geometric, top-down browser ARPG. **Phase 5 — Character progression** (v0.5.3).
 
 ### Gameplay HUD
 The arena fills the viewport. The bottom dock has circular health and class-resource pools (red health, orange Rage, green Ammunition, blue elemental Mana, purple arcane Mana), live XP, compact combat controls, and Inventory, Party/Rift, and Settings menus. Existing profile, sandbox kit, audio options, controls and simulation diagnostics are available from Settings; Rift Obelisk opens the Party/Rift menu. Resource pools show the starting loadout values in town and server combat values in a rift. Equipped two-handed weapons show one normal main-hand icon and a dimmed off-hand copy of the same item; only the main-hand record is owned/equipped.

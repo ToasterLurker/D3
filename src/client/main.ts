@@ -2,6 +2,7 @@ import { LOOT_RULES } from '../shared/loot.ts';
 import { RIFT_BALANCE } from '../shared/rift-run.ts';
 import Phaser from 'phaser';
 import './style.css';
+import { coverZoom } from './viewport.ts';
 import { Network } from './network.ts';
 import { CombatVisual } from './combat-visual.ts';
 import { DEFAULT_LOADOUT } from '../shared/combat-data.ts';
@@ -25,7 +26,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.5.2';
+const BUILD_VERSION = '0.5.3';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -116,6 +117,16 @@ class ArenaScene extends Phaser.Scene {
       this.pointerInside = false;
     });
     this.scale.on(Phaser.Scale.Events.RESIZE, this.resizeView, this);
+    const parent = $('game');
+    const resizeObserver = new ResizeObserver(() => {
+      const w = Math.max(1, parent.clientWidth), h = Math.max(1, parent.clientHeight);
+      if (w !== this.scale.gameSize.width || h !== this.scale.gameSize.height) this.scale.resize(w, h);
+    });
+    resizeObserver.observe(parent);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      resizeObserver.disconnect();
+      this.scale.off(Phaser.Scale.Events.RESIZE, this.resizeView, this);
+    });
     this.resizeView();
     $('reset').addEventListener('click', () => {
       if(net.world)return;
@@ -134,7 +145,7 @@ class ArenaScene extends Phaser.Scene {
     });
     net.onWorld=(w,previous)=>{
       const own=w.players.find(p=>p.id===w.self.id);
-      if(own&&(!previous||previous.room!==w.room)){this.terrain=riftGeometry(w.rift);this.drawArena();this.cameras.main.setBounds(0,0,this.terrain.width,this.terrain.height);this.state={x:own.x,y:own.y,angle:own.angle,dodge:own.dodge,downed:own.downed,blockMask:own.blockMask,blocking:own.blocking,moveFactor:own.moveFactor,stunned:own.stunned,rooted:own.rooted};this.combat.clear();this.actionPulse=0;this.touchActions=0;this.touchTarget=null;this.prediction.clear();this.visualOffset={x:0,y:0};this.feedback=[];}
+      if(own&&(!previous||previous.room!==w.room)){this.terrain=riftGeometry(w.rift);this.drawArena();this.cameras.main.setBounds(0,0,this.terrain.width,this.terrain.height);this.state={x:own.x,y:own.y,angle:own.angle,dodge:own.dodge,downed:own.downed,blockMask:own.blockMask,blocking:own.blocking,moveFactor:own.moveFactor,stunned:own.stunned,rooted:own.rooted};this.combat.clear();this.actionPulse=0;this.touchActions=0;this.touchTarget=null;this.prediction.clear();this.visualOffset={x:0,y:0};this.feedback=[];this.resizeView();}
       const ids=new Set(w.players.filter(p=>p.id!==w.self.id).map(p=>p.id));
       for(const [id,r] of this.others)if(!ids.has(id)){r.name.destroy();this.others.delete(id);}
       for(const p of w.players)if(p.id!==w.self.id)this.updateRemote(p);
@@ -157,7 +168,7 @@ class ArenaScene extends Phaser.Scene {
     };
     net.onCombat=(v)=>{if(net.world){this.combat.receive(v,net.world.self.id);const own=v.players.find(p=>p.id===net.world?.self.id);if(own){this.state.downed=own.hp<=0;this.state.stunned=(own.stunUntil??0)>v.time;this.state.rooted=(own.rootUntil??0)>v.time;}}};
     net.onDisconnect=()=>{this.terrain=ARENA;this.drawArena();this.cameras.main.setBounds(0,0,ARENA.width,ARENA.height);this.state=createPlayer();this.combat.clear();this.state.dodge=undefined;this.state.downed=false;this.state.blockMask=0;this.state.blocking=false;this.state.moveFactor=1;this.state.stunned=false;this.state.rooted=false;
-      for(const r of this.others.values())r.name.destroy();this.others.clear();this.prediction.clear();this.visualOffset={x:0,y:0};
+      for(const r of this.others.values())r.name.destroy();this.others.clear();this.prediction.clear();this.visualOffset={x:0,y:0};this.resizeView();
       $('world-title').textContent='Offline practice';$('room-label').textContent='OFFLINE';
       $<HTMLButtonElement>('reset').hidden=false;
     };
@@ -166,10 +177,10 @@ class ArenaScene extends Phaser.Scene {
     $('loading').hidden = true;
   }
   private resizeView() {
-    // At wide sizes the camera shows a large area; smaller windows see more via modest zoom-out.
+    // Fill the viewport with world geometry, never the empty space outside the map.
     const w = this.scale.gameSize.width;
     const h = this.scale.gameSize.height;
-    const zoom = Phaser.Math.Clamp(Math.min(w / 1000, h / 720), 0.63, 1.22);
+    const zoom = coverZoom(w, h, this.terrain);
     this.cameras.main.setZoom(zoom);
     this.cameras.main.centerOn(this.state.x, this.state.y);
   }
@@ -386,7 +397,7 @@ try {
     backgroundColor:'#141b20',
     width:Math.max(1,parent.clientWidth),
     height:Math.max(1,parent.clientHeight),
-    scale:{mode:Phaser.Scale.RESIZE,autoCenter:Phaser.Scale.CENTER_BOTH},
+    scale:{mode:Phaser.Scale.RESIZE,autoCenter:Phaser.Scale.NO_CENTER},
     render:{antialias:true,roundPixels:false},
     input:{keyboard:true,mouse:{preventDefaultWheel:false},touch:true},
     scene:ArenaScene,
