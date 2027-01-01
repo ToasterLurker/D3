@@ -1,6 +1,9 @@
 # D3
 
-Original geometric, top-down browser ARPG. **Phase 5 — Character progression** (v0.5.0).
+Original geometric, top-down browser ARPG. **Phase 5 — Character progression** (v0.5.1).
+
+### Equipment and hub
+Press **I** to view the bag, equipped-slot layout and equipment-build stats. Hover/focus bag, stash or shop items for a projected equipment comparison; green indicates a beneficial change and red an adverse change (a shorter cooldown is beneficial). Each compatible slot is compared separately, including displaced two-handed gear and socketed attributes. Select an item for full details and actions; previews do not require free bag space, but an actual equip still does. The hub has hand-drawn-inspired station icons. Walk to the stash chest and press **E** or the nearby interaction button to store/retrieve/arrange items and purchase tabs. Stash commands are checked against the authoritative server position. Merchant and Jeweler open the existing combined shop, Blacksmith opens equipment/repair, and Rift Obelisk highlights the existing rift controls. The central Waystone marks spawn. Other hub functions have not been changed or gated.
 
 ## Equipment generation preview
 

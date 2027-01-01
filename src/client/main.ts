@@ -7,6 +7,9 @@ import { CombatVisual } from './combat-visual.ts';
 import { DEFAULT_LOADOUT } from '../shared/combat-data.ts';
 import type { Presence } from '../shared/multiplayer.ts';
 const net=new Network();
+import { HUB_STATIONS, nearestStation, nearStation } from '../shared/hub.ts';
+import type { HubStation } from '../shared/hub.ts';
+import { drawHubDecor } from './hub-visual.ts';
 import { ARENA } from '../shared/arena.ts';
 import type { ArenaGeometry } from '../shared/arena.ts';
 import { riftGeometry, RIFT_RULES, environmentName } from '../shared/rift.ts';
@@ -22,7 +25,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
   if (!el) throw new Error('Missing UI: ' + id);
   return el as T;
 };
-const BUILD_VERSION = '0.5.0';
+const BUILD_VERSION = '0.5.1';
 $('version').textContent = 'v' + BUILD_VERSION;
 $('protocol').textContent = 'v' + PROTOCOL_VERSION;
 
@@ -53,6 +56,7 @@ class ArenaScene extends Phaser.Scene {
   private actionPulse=0;
   private touchActions=0;
   private portalPressed=false;
+  private hubLabels:Phaser.GameObjects.Text[]=[];
 
   constructor() { super('arena'); }
   create() {
@@ -71,7 +75,7 @@ class ArenaScene extends Phaser.Scene {
     window.addEventListener('keydown',e=>{
       if(e.code==='KeyI'&&!e.repeat&&!['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName??'')){e.preventDefault();net.inventoryPanel.toggle();return;}
       if(['INPUT','SELECT','TEXTAREA','BUTTON'].includes(document.activeElement?.tagName??'')||!actionKeys[e.code])return;
-      if(net.world?.room!=='hub'){e.preventDefault();if(!e.repeat)this.actionPulse|=actionKeys[e.code];}
+      if(net.world?.room!=='hub'||e.code==='KeyE'){e.preventDefault();if(!e.repeat)this.actionPulse|=actionKeys[e.code];}
     });
     for(const button of document.querySelectorAll<HTMLButtonElement>('#combat-hud button[data-action]')){
       const action=Number(button.dataset.action);
@@ -175,6 +179,7 @@ class ArenaScene extends Phaser.Scene {
     return {x:point.x,y:point.y};
   }
   private drawArena() {
+    for(const label of this.hubLabels)label.destroy();this.hubLabels=[];
     const arena=this.terrain,ruins=net.world?.rift?.environment==='ruins'&&arena!==ARENA;
     const g=this.floor??(this.floor=this.add.graphics().setDepth(0));g.clear();
     g.fillStyle(ruins?0x29352f:0x202a30,1).fillRect(0,0,arena.width,arena.height);
@@ -231,6 +236,19 @@ class ArenaScene extends Phaser.Scene {
       g.lineStyle(1,0x72847e,0.5).lineBetween(b.x-21,b.y,b.x+21,b.y);
       g.lineBetween(b.x,b.y-21,b.x,b.y+21);
     }
+    if(net.world?.room==='hub'){
+      drawHubDecor(g);
+      for(const station of HUB_STATIONS)this.hubLabels.push(this.add.text(station.x,station.y+44,station.name,{fontSize:'13px',fontStyle:'bold',color:'#'+station.color.toString(16).padStart(6,'0'),backgroundColor:'#142026dd',padding:{x:7,y:4}}).setOrigin(.5,0).setDepth(1));
+      this.hubLabels.push(this.add.text(700,532,'Waystone',{fontSize:'13px',color:'#a4dfcc',backgroundColor:'#142026dd',padding:{x:7,y:4}}).setOrigin(.5,0).setDepth(1));
+    }
+  }
+  private interactStation(station:HubStation){
+    if(net.world?.room!=='hub'||!nearStation(this.state,station.id))return;
+    this.touchTarget=null;net.flushIfDue();
+    if(station.id==='stash'){net.inventoryPanel.setStashNearby(true);net.inventoryPanel.open('stash');}
+    else if(station.id==='merchant'||station.id==='jeweler')net.inventoryPanel.open('shop');
+    else if(station.id==='blacksmith')net.inventoryPanel.open('equipment');
+    else {const picker=document.querySelector<HTMLElement>('.rift-picker button')??document.querySelector<HTMLElement>('#world-panel');picker?.scrollIntoView({block:'nearest',behavior:'smooth'});picker?.focus({preventScroll:true});}
   }
   private frame(): InputFrame {
     const editing=!!document.querySelector('dialog[open]')||['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName??'');
@@ -254,7 +272,12 @@ class ArenaScene extends Phaser.Scene {
       
       if(down('SPACE'))actions|=Action.Dodge;if(down('Q'))actions|=Action.Potion;if(down('R'))actions|=Action.Reload;if(down('E'))actions|=Action.Interact;
     }
-    const portal=this.combat.view?.run?.portal,interact=!!(actions&Action.Interact);
+    const inHub=net.world?.room==='hub',station=inHub?nearestStation(this.state):undefined;
+    net.inventoryPanel.setStashNearby(!!inHub&&nearStation(this.state,'stash'));
+    const interact=!!(actions&Action.Interact)||!!(inHub&&!editing&&(down('E')||this.actionPulse&Action.Interact));
+    const hubButton=$<HTMLButtonElement>('hub-interact');hubButton.hidden=!station;
+    if(station){const caption='Use '+station.name+' · E';if(hubButton.textContent!==caption)hubButton.textContent=caption;hubButton.onclick=()=>this.interactStation(station);if(interact&&!this.portalPressed)this.interactStation(station);}
+    const portal=this.combat.view?.run?.portal;
     const loot=(this.combat.view?.loot??[]).filter(d=>Math.hypot(d.x-this.state.x,d.y-this.state.y)<=LOOT_RULES.pickupRadius).sort((a,b)=>Math.hypot(a.x-this.state.x,a.y-this.state.y)-Math.hypot(b.x-this.state.x,b.y-this.state.y))[0];
     const pickup=$('loot-pickup') as HTMLButtonElement;pickup.hidden=!loot||!!this.state.downed;pickup.textContent=loot?'Pick up '+loot.item.name+' · E':'';pickup.onclick=()=>{if(loot)net.command('pickup',{id:loot.id});};
     if(loot&&interact&&!this.portalPressed&&!this.state.downed)net.command('pickup',{id:loot.id});

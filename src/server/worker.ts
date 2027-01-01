@@ -6,6 +6,7 @@ import { segmentClear } from '../shared/combat.ts';
 import { maxHealth, maxResource } from '../shared/combat-data.ts';
 import { DEFAULT_RIFT_OPTIONS, initialUnlocks, validRiftOptions, canOpenRift, unlockNext } from '../shared/rift-run.ts';
 import type { RiftUnlocks } from '../shared/rift-run.ts';
+import { nearStation } from '../shared/hub.ts';
 import { ARENA } from '../shared/arena.ts';
 import { roomRift, riftGeometry } from '../shared/rift.ts';
 import { canOccupy } from '../shared/simulation.ts';
@@ -33,7 +34,7 @@ export default {
   async fetch(req:Request,env:Env):Promise<Response>{
     const url=new URL(req.url);
     if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);
-    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:5,version:'0.5.0'});
+    if(url.pathname==='/api/health'&&req.method==='GET')return json({ok:true,phase:5,version:'0.5.1'});
     if(!((url.pathname==='/api/session'&&req.method==='POST')||(url.pathname==='/api/socket'&&req.method==='GET'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')))return json({error:'Not found'},404);
     if(req.headers.get('Origin')!==url.origin)return json({error:'Origin rejected'},403);
     return env.WORLD.get(env.WORLD.idFromName('phase-one-world')).fetch(req);
@@ -115,6 +116,7 @@ export class GameWorld extends DurableObject<Env>{
     await this.ctx.storage.transaction(async txn=>{
       const inv=await txn.get<Inventory>(key)??newInventory(id);
       const item=typeof m.id==='string'?m.id:'',zone=m.zone==='stash'?'stash':'bag',tab=typeof m.tab==='number'?m.tab:0;
+      if((action==='tab'||(action==='arrange'&&zone==='stash')||(action==='move'&&(zone==='stash'||inv.items[item]?.location.zone==='stash')))&&(!hub||!nearStation(c.position,'stash')))throw Error('Move closer to the stash chest.');
       if(!hub&&item&&inv.items[item]?.location.zone!=='bag')throw Error('Only bag items can be moved in a rift.');
       switch(action){
         case 'allocate':inv.progression=allocatePoints(progressionOf(inv),m.allocated);break;
