@@ -1,3 +1,4 @@
+import { inventoryShortcut } from '../shared/inventory-shortcuts.ts';
 import { progressionOf, xpToNext, attributePoints, abilityPoints, availablePoints } from '../shared/progression.ts';
 import { dimensions, equipped, isGem, itemValue, salvageValue, repairCost, tabCost, SLOTS, gemPower, gemAttribute, gearLoadout, INVENTORY_RULES } from '../shared/inventory.ts';
 import type { Inventory, ShopOffer, Owned, OwnedItem } from '../shared/inventory.ts';
@@ -13,6 +14,7 @@ const rarity=(i:OwnedItem)=>isGem(i)?'gem':i.rarity;
 export class InventoryPanel {
  private dialog=document.createElement('dialog');
  private selected='';private selectedOffer='';private tab=0;private pane:'equipment'|'stash'|'shop'='equipment';private stashNearby=false;private tip:HTMLElement|null=null;
+ private pendingCommands:{data:Record<string,unknown>;source?:'bag'|'stash'}[]=[];private commandTimer:ReturnType<typeof setTimeout>|undefined;private lastCommand=-Infinity;
  private progressionOpen=false;private data:Inventory|null=null;private offers:ShopOffer[]=[];private hub=true;private kit:Kit='warrior';private message='';
  constructor(private command:(m:Record<string,unknown>)=>void){
   this.dialog.className='inventory-dialog';document.body.append(this.dialog);this.dialog.addEventListener('close',()=>{this.hideTip();this.pane='equipment';});
@@ -24,7 +26,23 @@ export class InventoryPanel {
  notice(message:string){this.message=message;if(this.dialog.open)this.render();}
  close(){this.hideTip();this.dialog.close();}
  toggle(){if(this.dialog.open)this.close();else this.open();}
- private send(action:string,data:Record<string,unknown>={}){this.command({action,...data});}
+ private send(action:string,data:Record<string,unknown>={}){
+  this.pendingCommands.push({data:{action,...data}});this.flushCommands();
+ }
+ private quickItem(zone:'bag'|'stash',id:string){
+  const data=inventoryShortcut(this.pane,zone,id,this.tab,this.hub,this.stashNearby);if(!data)return false;
+  if(!this.pendingCommands.some(c=>c.source===zone&&c.data.id===id))this.pendingCommands.push({data,source:zone});
+  this.flushCommands();return true;
+ }
+ private flushCommands(){
+  if(this.commandTimer!==undefined||!this.pendingCommands.length)return;
+  // The server allows one non-input command per 120ms; queue rapid clicks instead of dropping them.
+  const wait=Math.max(0,160-(performance.now()-this.lastCommand));
+  if(wait>0){this.commandTimer=setTimeout(()=>{this.commandTimer=undefined;this.flushCommands();},wait);return;}
+  const next=this.pendingCommands.shift()!;
+  if(!next.source||this.data?.items[String(next.data.id)]?.location.zone===next.source){this.lastCommand=performance.now();this.command(next.data);}
+  this.flushCommands();
+ }
  private render(){
   this.hideTip();const inv=this.data;if(!inv)return;
   if(this.pane==='stash'&&(!this.hub||!this.stashNearby))this.pane='equipment';
@@ -65,10 +83,14 @@ export class InventoryPanel {
    const [w,h]=dimensions(zone),g=el('div','','inventory-grid');g.style.gridTemplateColumns='repeat('+w+',minmax(0,1fr))';g.style.gridTemplateRows='repeat('+h+',1fr)';
    for(let y=0;y<h;y++)for(let x=0;x<w;x++){const b=button('',()=>{if(selected&&(selected.location.zone==='bag'||selected.location.zone==='stash'||selected.location.zone==='recovery'))this.send('move',{id:selected.item.id,zone,x,y,tab:this.tab});});b.className='inventory-cell';b.style.gridColumn=String(x+1);b.style.gridRow=String(y+1);b.setAttribute('aria-label',zone+' '+(x+1)+', '+(y+1));g.append(b);}
    for(const o of Object.values(inv.items)){const l=o.location;if(l.zone!==zone||(zone==='stash'&&l.tab!==this.tab))continue;
-    const b=button(o.item.name,()=>pick(o.item.id));this.inspectOnHover(b,inv,o.item);b.className='inventory-tile '+rarity(o.item)+(this.selected===o.item.id?' selected':'');b.style.gridColumn=(l.x+1)+' / span '+o.item.size[0];b.style.gridRow=(l.y+1)+' / span '+o.item.size[1];g.append(b);}
+    const b=button(o.item.name,()=>pick(o.item.id));
+    b.onclick=e=>{if(e.shiftKey&&this.quickItem(zone,o.item.id)){e.preventDefault();this.hideTip();return;}pick(o.item.id);};
+    this.inspectOnHover(b,inv,o.item);b.className='inventory-tile '+rarity(o.item)+(this.selected===o.item.id?' selected':'');b.style.gridColumn=(l.x+1)+' / span '+o.item.size[0];b.style.gridRow=(l.y+1)+' / span '+o.item.size[1];g.append(b);}
    return g;
   };
   middle.append(el('h3','Bag'),grid('bag'),button('Arrange bag',()=>this.send('arrange',{zone:'bag'})));
+  if(this.pane==='stash')middle.append(el('small','Shift-click to move to the active stash tab; shift-click a stashed item to retrieve it.'));
+  if(this.pane==='shop')middle.append(el('small','Shift-click a bag item to sell it immediately.'));
   if(this.pane==='stash'){
    right.append(el('h3','Stash'));
    const t=el('div','','inventory-tabs');for(let i=0;i<inv.tabs;i++){const b=button(''+(i+1),()=>{this.tab=i;this.render();});b.setAttribute('aria-pressed',String(i===this.tab));t.append(b);}if(inv.tabs<INVENTORY_RULES.maxTabs)t.append(button('+ '+tabCost(inv)+'g',()=>this.send('tab')));right.append(t,grid('stash'),button('Arrange stash',()=>this.send('arrange',{zone:'stash',tab:this.tab})));

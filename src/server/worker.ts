@@ -32,7 +32,7 @@ interface Env { WORLD:DurableObjectNamespace<GameWorld>; ASSETS:Fetcher }
 interface Connection { profile:Profile; room:string; position:PlayerState; seq:number; lastAt:number; previous:InputFrame|null; commandAt:number; loadout?:Loadout; mode?:'legacy'|'batch'; budget?:TickBudget; packets?:{at:number;credit:number}; ws:WebSocket }
 type Attachment=Omit<Connection,'ws'>;
 const json=(value:unknown,status=200,headers:Record<string,string>={})=>Response.json(value,{status,headers:{'Cache-Control':'no-store',...headers}});
-const BUILD_VERSION='0.5.5';
+const BUILD_VERSION='0.5.6';
 const FEEDBACK_PREFIX='feedback:entry:';
 const FEEDBACK_BODY_LIMIT=16384;
 async function readFeedbackBody(req:Request):Promise<unknown>{

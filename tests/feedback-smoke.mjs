@@ -23,6 +23,6 @@ try{
  assert.equal((await send(data,{Cookie:cookie})).status,429);
  const res=await review(key);assert.equal(res.status,200);
  const {comments,nextCursor}=await res.json();assert.equal(nextCursor,null);assert.equal(comments.length,1);
- assert.deepEqual({...comments[0],submittedAt:'time'},{id,submittedAt:'time',player:name,version:'0.5.5',location:'offline',category:'bug',comment:'Isolated test comment.'});
+ assert.deepEqual({...comments[0],submittedAt:'time'},{id,submittedAt:'time',player:name,version:'0.5.6',location:'offline',category:'bug',comment:'Isolated test comment.'});
  console.log('PASS feedback: authenticated submission, origin check, validation, size limit, cooldown, private review and server metadata');
 }finally{await emulator.dispose();}
